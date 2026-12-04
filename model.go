@@ -2,16 +2,18 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 )
 
 // PluralToType maps each snapshot table to its record type, in table order.
 var PluralToType = [][2]string{{"sites", "Site"}, {"rooms", "Room"}, {"tags", "Tag"}, {"devices", "Device"},
-	{"policies", "Policy"}, {"device_groups", "DeviceGroup"}, {"users", "User"}, {"user_groups", "UserGroup"}}
+	{"policies", "Policy"}, {"device_groups", "DeviceGroup"}, {"users", "User"}, {"user_groups", "UserGroup"},
+	{"resource_files", "ResourceFile"}}
 
 // IDField is the field holding a record's own id, where it is not "id".
-var IDField = map[string]string{"Policy": "policyId", "User": "user_id"}
+var IDField = map[string]string{"Policy": "policyId", "User": "user_id", "ResourceFile": "fileName"}
 
 func Key(typ, id string) string { return typ + ":" + id }
 
@@ -85,6 +87,49 @@ func init() {
 		RefTypes[[2]string{r.src, r.fld}] = r.dst
 		DependentTypes[r.dst][r.src] = true
 	}
+	DependentTypes["ResourceFile"]["Policy"] = true // fileEdges: by file name, not in RefTypes
+}
+
+// settingValues is every value a policy's settings hold, with the setting's name: plain, list and table values.
+func settingValues(raw Obj) [][2]string {
+	var out [][2]string
+	attrs, _ := raw.Get("configurationAttributes")
+	l, _ := attrs.([]any)
+	for _, a := range l {
+		ao, _ := a.(Obj)
+		nv, _ := ao.Get("name")
+		name := pyStr(nv)
+		add := func(o Obj) {
+			if v, ok := o.Get("currentValue"); ok {
+				if s, ok := v.(string); ok && s != "" {
+					out = append(out, [2]string{name, s})
+				}
+			}
+		}
+		add(ao)
+		for _, k := range []string{"paramArray", "param2DArray"} {
+			items, _ := ao.Get(k)
+			il, _ := items.([]any)
+			for _, it := range il {
+				io, _ := it.(Obj)
+				add(io)
+			}
+		}
+	}
+	return out
+}
+
+// namesFile: a setting names a resource file by its file name, alone or as the last part of a path or URL
+// (URL-escaped or not). Assumed, not seen: no policy on the tenant checked (2026-12-04) used a file.
+func namesFile(value, file string) bool {
+	if i := strings.IndexAny(value, "?#"); i >= 0 && strings.Contains(value, "/") {
+		value = value[:i]
+	}
+	last := value[strings.LastIndex(value, "/")+1:]
+	if u, err := url.PathUnescape(last); err == nil {
+		last = u
+	}
+	return last == file
 }
 
 // Model- and family-scoped policies carry no deviceId/siteId and name their devices instead. Live tenant
@@ -241,6 +286,27 @@ func BuildGraph(s *Snapshot) (*Graph, error) {
 				e := Edge{k, dst, ne.field}
 				g.Deps[k] = append(g.Deps[k], e)
 				g.Rdeps[dst] = append(g.Rdeps[dst], e)
+			}
+		}
+	}
+	var files []string
+	for _, k := range g.Keys {
+		if g.Records[k].Type == "ResourceFile" {
+			files = append(files, k)
+		}
+	}
+	for _, k := range g.Keys {
+		if rec := g.Records[k]; rec.Type == "Policy" && len(files) > 0 {
+			linked := map[string]bool{}
+			for _, sv := range settingValues(rec.Raw) {
+				for _, fk := range files {
+					if !linked[fk] && namesFile(sv[1], g.Records[fk].ID) {
+						linked[fk] = true
+						e := Edge{k, fk, sv[0]}
+						g.Deps[k] = append(g.Deps[k], e)
+						g.Rdeps[fk] = append(g.Rdeps[fk], e)
+					}
+				}
 			}
 		}
 	}

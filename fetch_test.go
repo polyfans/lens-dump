@@ -32,7 +32,7 @@ type fakeLens struct {
 }
 
 // "users" before "groups": Q_USERS also contains "groups(" (User.groups), so the order picks the right one.
-var lensFields = []string{"sites", "roomData", "lensTagsPaginated", "deviceSearch", "users", "groups"}
+var lensFields = []string{"getAllResourceFiles", "sites", "roomData", "lensTagsPaginated", "deviceSearch", "users", "groups"}
 
 func (f *fakeLens) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -66,7 +66,7 @@ func (f *fakeLens) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			page := f.pages[field][0]
 			f.pages[field] = f.pages[field][1:]
-			if field == "deviceSearch" || field == "groups" {
+			if field == "deviceSearch" || field == "groups" || field == "getAllResourceFiles" {
 				answer(m{field: page})
 			} else {
 				answer(m{"tenant": m{field: page}})
@@ -136,12 +136,13 @@ func defaultTenant() m {
 // lens is a fakeLens with one page per connection unless the test supplies its own.
 func lens(over map[string][]any) *fakeLens {
 	f := &fakeLens{tenant: defaultTenant(), policies: map[string]any{}, userGroups: []any{}, pages: map[string][]any{
-		"sites":             {conn(ids("id", "s1"), nil, false)},
-		"roomData":          {conn(ids("id", "r1"), nil, false)},
-		"lensTagsPaginated": {conn(ids("id", "g1"), nil, false)},
-		"deviceSearch":      {devPage([]string{"dev-1", "dev-2"}, nil, false, 2, nil)},
-		"users":             {conn([]any{m{"user_id": "u1", "name": "U", "groups": []any{}}}, nil, false)},
-		"groups":            {conn(nil, nil, false, "total", 0)},
+		"sites":               {conn(ids("id", "s1"), nil, false)},
+		"roomData":            {conn(ids("id", "r1"), nil, false)},
+		"lensTagsPaginated":   {conn(ids("id", "g1"), nil, false)},
+		"deviceSearch":        {devPage([]string{"dev-1", "dev-2"}, nil, false, 2, nil)},
+		"users":               {conn([]any{m{"user_id": "u1", "name": "U", "groups": []any{}}}, nil, false)},
+		"groups":              {conn(nil, nil, false, "total", 0)},
+		"getAllResourceFiles": {conn(nil, nil, false, "total", 0)},
 	}}
 	for k, v := range over {
 		f.pages[k] = v
@@ -404,7 +405,7 @@ func TestFetchAllRefusesATenantWithoutARegion(t *testing.T) {
 func TestFetchAllMarksPoliciesIncompleteAndEverythingElseComplete(t *testing.T) {
 	s := mustRun(t, lens(nil))
 	eq(t, completeMap(s.Complete), map[string]bool{"sites": true, "rooms": true, "tags": true, "devices": true,
-		"policies": false, "device_groups": true, "users": true, "user_groups": false})
+		"policies": false, "device_groups": true, "users": true, "user_groups": false, "resource_files": true})
 	var keys []string
 	for _, f := range s.Complete {
 		keys = append(keys, f.Key)
@@ -512,7 +513,7 @@ func TestQueriesSelectWhatTheServerNeeds(t *testing.T) {
 			t.Errorf("query must not contain %q:\n%s", sub, q)
 		}
 	}
-	for _, q := range []string{QTenant, QSites, QRooms, QTags, QDevices, QPolicies, QDeviceGroups, QUsers, QUserGroups} {
+	for _, q := range []string{QTenant, QSites, QRooms, QTags, QDevices, QPolicies, QDeviceGroups, QUsers, QUserGroups, QResourceFiles} {
 		if err := CheckReadOnly(q); err != nil {
 			t.Error(err)
 		}
@@ -525,6 +526,9 @@ func TestQueriesSelectWhatTheServerNeeds(t *testing.T) {
 	has(QDeviceGroups, "limit: 100")
 	has(QUsers, "first: 100")
 	has(QDevices, "groupMembership")
+	has(QResourceFiles, "first: 100")
+	has(QResourceFiles, "after: $after")
+	has(QPolicies, "configurationAttributes { name currentValue paramArray { currentValue } param2DArray { currentValue } }")
 	has(QDevices, "user { id: user_id }")
 	has(QPolicies, "groupId")
 	has(QUsers, "groups(tenantId: $tids) { id }")
@@ -552,4 +556,36 @@ func TestQueriesSelectWhatTheServerNeeds(t *testing.T) {
 	has(QDevices, "model { hardwareFamily { policyFamilyId } }")
 	not(QDevices, "contains")
 	eq(t, strings.Join(PolicyScopes, ","), "DEVICE,DEVICE_MODEL,GLOBAL,SITE,FAMILY_SITE,GROUP,FAMILY_GROUP,FAMILY_MODEL,EXTERNAL_DEVICE")
+}
+
+// getAllResourceFiles pages by offset (after = rows so far, checked live 2026-12-04) and reports a total.
+func TestResourceFilesArePagedByOffsetAndCheckedAgainstTheTotal(t *testing.T) {
+	f := lens(map[string][]any{"getAllResourceFiles": {
+		conn(ids("fileName", "a.png", "b.png"), nil, true, "total", 3),
+		conn(ids("fileName", "c.xml"), nil, false, "total", 3)}})
+	s, _, err := runLens(t, f, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, len(s.Tables["resource_files"].([]any)), 3)
+	var after []string
+	for _, v := range f.sent("getAllResourceFiles") {
+		after = append(after, fmt.Sprint(v["after"]))
+	}
+	eq(t, after, []string{"0", "2"})
+	c, _ := s.Complete.Get("resource_files")
+	eq(t, c, true)
+
+	short := lens(map[string][]any{"getAllResourceFiles": {conn(ids("fileName", "a.png"), nil, false, "total", 2)}})
+	s, _, err = runLens(t, short, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ = s.Complete.Get("resource_files")
+	eq(t, c, false)
+
+	stuck := lens(map[string][]any{"getAllResourceFiles": {conn(nil, nil, true, "total", 2)}})
+	if _, _, err = runLens(t, stuck, false); err == nil || !strings.Contains(err.Error(), "resource_files") {
+		t.Fatal("an empty page that claims more was accepted:", err)
+	}
 }

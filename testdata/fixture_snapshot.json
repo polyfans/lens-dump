@@ -236,6 +236,14 @@
       "source": "LENS"
     }
   ],
+  "resource_files": [
+    {
+      "fileName": "wallpaper.png",
+      "fileSize": 24360,
+      "uploadedBy": "admin-1",
+      "uploadedTime": "2026-05-22T14:54:22.768Z"
+    }
+  ],
   "complete": {
     "sites": true,
     "rooms": true,
@@ -244,6 +252,7 @@
     "policies": false,
     "device_groups": true,
     "users": false,
-    "user_groups": false
+    "user_groups": false,
+    "resource_files": true
   }
 }

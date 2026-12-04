@@ -429,3 +429,14 @@ func TestAdoptCarriesTicksIntoTheSavedFile(t *testing.T) {
 	eq(t, savedSelected(t, p), []string{"Tag:tag-fin"})
 	eq(t, tk.State().Selected, []string{"Tag:tag-fin"})
 }
+
+// A device behaves the same only with the files its policies use: a policy brings those, and nothing else.
+func TestAPolicyBringsTheResourceFilesItUses(t *testing.T) {
+	s := edited(t, "set", "policies", `[{"policyId": "pw", "name": "Walls", "policyDeploymentScope": "DEVICE", "deviceId": "dev-1",
+		"configurationAttributes": [{"name": "device.background.image", "currentValue": "wallpaper.png"}]}]`)
+	g := mustGraph(t, s)
+	w := whys(g.MigrationSet([]string{"Device:dev-1"}))
+	eq(t, []string{w["Policy:pw"], w["ResourceFile:wallpaper.png"]}, []string{"applies to Device-42", "needed by Walls"})
+	eq(t, whys(g.MigrationSet([]string{"Policy:pw"})), map[string]string{"Policy:pw": "selected", "ResourceFile:wallpaper.png": "needed by Walls"})
+	eq(t, whys(g.MigrationSet([]string{"ResourceFile:wallpaper.png"})), map[string]string{"ResourceFile:wallpaper.png": "selected"})
+}

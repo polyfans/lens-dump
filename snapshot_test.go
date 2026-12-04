@@ -46,3 +46,34 @@ func TestFixtureSnapshotBytesAreGolden(t *testing.T) {
 		t.Fatal("snapshot bytes differ from the committed fixture")
 	}
 }
+
+// Snapshots saved before resource files were fetched still open; their resource files are unknown, not none.
+func TestASnapshotWithoutResourceFilesStillOpens(t *testing.T) {
+	v, _ := Decode(readFixture(t))
+	var old Obj
+	for _, f := range v.(Obj) {
+		if f.Key == "complete" {
+			var c Obj
+			for _, cf := range f.Val.(Obj) {
+				if cf.Key != "resource_files" {
+					c = append(c, cf)
+				}
+			}
+			f.Val = c
+		}
+		if f.Key != "resource_files" {
+			old = append(old, f)
+		}
+	}
+	s, err := LoadSnapshot(EncodePython(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := BuildGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.IncompleteTypes()["ResourceFile"] || g.Counts()["ResourceFile"] != 0 {
+		t.Fatal(g.IncompleteTypes(), g.Counts())
+	}
+}

@@ -63,7 +63,7 @@ func TestGroupHeader(t *testing.T) {
 	for _, p := range Plural {
 		types = append(types, p[0])
 	}
-	eq(t, types, []string{"Site", "Room", "Tag", "Device", "Policy", "DeviceGroup", "User", "UserGroup"})
+	eq(t, types, []string{"Site", "Room", "Tag", "Device", "Policy", "DeviceGroup", "User", "UserGroup", "ResourceFile"})
 }
 
 func set(ts ...string) map[string]bool {
@@ -125,7 +125,7 @@ func TestTenantLine(t *testing.T) {
 	}
 	g := fixtureGraph(t)
 	eq(t, TenantLine(g.Tenant, g.Counts(), g.IncompleteTypes()),
-		"Tenant: Fixture Tenant (tenant-1) — 7 devices · 2 sites · 3 rooms · 2 tags · 3? policies · 1 device groups · 1? users · 1? user groups")
+		"Tenant: Fixture Tenant (tenant-1) — 7 devices · 2 sites · 3 rooms · 2 tags · 3? policies · 1 device groups · 1? users · 1? user groups · 1 resource files")
 	if !strings.Contains(TenantLine(Obj{}, g.Counts(), set()), "Tenant: ? (?)") {
 		t.Fatal("invented a tenant name")
 	}

@@ -24,7 +24,7 @@ const (
     total pageInfo { hasNextPage endCursor }
     edges { node { id name deviceCount siteCount roomCount } } } } }`
 	QDevices      = `query Q($tok: String, $region: String!) { deviceSearch(params: {pageSize: 100, nextToken: $tok}, region: $region) { error pageInfo { hasNextPage nextToken totalCount } edges { node { id name hardwareFamily hardwareModel model { hardwareFamily { policyFamilyId } } site { id } room { id } lensTags { id } containers { id } groupMembership user { id: user_id } } } } }`
-	QPolicies     = `query Q($tid: String!, $scope: PolicyDeploymentScope!) { getPolicies(tenantId: $tid, policyScope: $scope) { policyId name deviceId siteId groupId deviceModel policyFamilyId policyType policyDeploymentScope } }`
+	QPolicies     = `query Q($tid: String!, $scope: PolicyDeploymentScope!) { getPolicies(tenantId: $tid, policyScope: $scope) { policyId name deviceId siteId groupId deviceModel policyFamilyId policyType policyDeploymentScope configurationAttributes { name currentValue paramArray { currentValue } param2DArray { currentValue } } } }`
 	QDeviceGroups = `query Q($tid: String!, $cursor: Cursor) {
   groups(tenantId: $tid, params: {limit: 100, cursor: $cursor}) {
     total pageInfo { hasNextPage endCursor }
@@ -34,6 +34,9 @@ const (
     count pageInfo { hasNextPage endCursor }
     edges { node { user_id name email groups(tenantId: $tids) { id } } } } } }`
 	QUserGroups = `query Q($tid: String!) { userGroupsForTenant(tenantId: $tid) { id name description source } }`
+	// The files on the Lens resource page (not their contents): after is an offset, not a cursor.
+	QResourceFiles = `query Q($tid: String, $after: Int) { getAllResourceFiles(tenantId: $tid, first: 100, after: $after) {
+  total pageInfo { hasNextPage } edges { node { fileName fileSize uploadedBy uploadedTime } } } }`
 )
 
 // PolicyScopes: getPolicies answers one scope per call. The whole PolicyDeploymentScope enum as introspected
@@ -259,6 +262,39 @@ func (c *Client) policies(token string, p Progress) ([]any, error) {
 	return out, nil
 }
 
+// resourceFiles pages getAllResourceFiles by offset; complete when the rows add up to its total.
+func (c *Client) resourceFiles(token string, p Progress) ([]any, bool, error) {
+	out := []any{}
+	var total any
+	for {
+		p("resource_files", len(out), total)
+		data, err := c.Post(token, QResourceFiles, map[string]any{"tid": c.Cfg.TenantID, "after": len(out)})
+		if err != nil {
+			return nil, false, err
+		}
+		conn, err := digObj(data, "getAllResourceFiles")
+		if err != nil {
+			return nil, false, err
+		}
+		ns, err := nodes(conn, "resource_files")
+		if err != nil {
+			return nil, false, err
+		}
+		out = append(out, ns...)
+		total, _ = conn.Get("total")
+		info, err := digObj(conn, "pageInfo")
+		if err != nil {
+			return nil, false, err
+		}
+		if more, _ := info.Get("hasNextPage"); !truthy(more) {
+			return out, pyEqual(total, json.Number(strconv.Itoa(len(out)))), nil
+		}
+		if len(ns) == 0 {
+			return nil, false, fetchFail("resource_files: hasNextPage is true but the page was empty")
+		}
+	}
+}
+
 func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error) {
 	if p == nil {
 		p = func(string, int, any) {}
@@ -318,10 +354,16 @@ func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error
 	if t["user_groups"], err = digList(data, "userGroupsForTenant"); err != nil {
 		return nil, err
 	}
+	files, filesComplete, err := c.resourceFiles(token, p)
+	if err != nil {
+		return nil, err
+	}
+	t["resource_files"] = files
 	complete := map[string]bool{}
 	for _, s := range Stages {
 		complete[s] = true
 	}
+	complete["resource_files"] = filesComplete
 	// getPolicies and userGroupsForTenant offer no pagination, so completeness cannot be shown
 	complete["policies"], complete["user_groups"] = false, false
 	// tenant.users can return fewer users than tenant.memberCount (live 2026-12-03: 2 of 4). That marks Users "?"

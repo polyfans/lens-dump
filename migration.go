@@ -75,7 +75,15 @@ func (g *Graph) closure(start []string) ([]Included, map[string]bool) {
 		k := queue[0]
 		queue = queue[1:]
 		r := g.Records[k]
-		if r == nil || r.Type == "Policy" {
+		if r == nil || r.Type == "ResourceFile" { // a file brings nothing, least of all the policies using it
+			continue
+		}
+		if r.Type == "Policy" { // a policy brings only the files its settings use, never what it applies to
+			for _, e := range g.Deps[k] {
+				if dst := g.Records[e.Dst]; dst != nil && dst.Type == "ResourceFile" {
+					add(e.Dst, "needed by "+r.Name)
+				}
+			}
 			continue
 		}
 		for _, e := range g.Deps[k] {

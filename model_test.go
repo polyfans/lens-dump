@@ -115,7 +115,7 @@ func TestBuildGraphLoadsEveryRecordKeyedByTypeAndID(t *testing.T) {
 
 func TestCountsReportsOneEntryPerType(t *testing.T) {
 	eq(t, fixtureGraph(t).Counts(), map[string]int{"Site": 2, "Room": 3, "Tag": 2, "Device": 7, "Policy": 3,
-		"DeviceGroup": 1, "User": 1, "UserGroup": 1})
+		"DeviceGroup": 1, "User": 1, "UserGroup": 1, "ResourceFile": 1})
 }
 
 func TestGraphCarriesTheTenantItWasBuiltFrom(t *testing.T) {
@@ -223,7 +223,7 @@ func TestAPolicyWithoutGroupIDMakesNoGroupEdge(t *testing.T) {
 
 func TestCompleteFlags(t *testing.T) {
 	g := fixtureGraph(t)
-	if g.Complete["policies"] || !g.Complete["sites"] || len(g.Complete) != 8 {
+	if g.Complete["policies"] || !g.Complete["sites"] || len(g.Complete) != 9 {
 		t.Fatal(g.Complete)
 	}
 	eq(t, g.IncompleteTypes(), map[string]bool{"Policy": true, "User": true, "UserGroup": true})
@@ -233,7 +233,7 @@ func TestCompleteFlags(t *testing.T) {
 	}
 	s := loadFixture(t)
 	setComplete(s, all)
-	eq(t, len(mustGraph(t, s).IncompleteTypes()), 8)
+	eq(t, len(mustGraph(t, s).IncompleteTypes()), 9)
 	for _, pt := range PluralToType {
 		flags := map[string]any{}
 		for _, st := range Stages {
@@ -584,5 +584,27 @@ func TestCompleteErrorIsVerbatimFromPython(t *testing.T) {
 	setComplete(s, map[string]any{"rooms": "<drop>", "policies": "false"})
 	s.Complete = append(s.Complete, Field{"zz", true}, Field{"aa", json1})
 	_, err := BuildGraph(s)
-	eq(t, err.Error(), "snapshot 'complete' must map exactly ['device_groups', 'devices', 'policies', 'rooms', 'sites', 'tags', 'user_groups', 'users'] to booleans; missing ['rooms'], unknown ['aa', 'zz'], non-boolean {'policies': 'false', 'aa': 1}")
+	eq(t, err.Error(), "snapshot 'complete' must map exactly ['device_groups', 'devices', 'policies', 'resource_files', 'rooms', 'sites', 'tags', 'user_groups', 'users'] to booleans; missing ['rooms'], unknown ['aa', 'zz'], non-boolean {'policies': 'false', 'aa': 1}")
+}
+
+// A policy setting names a resource file by its file name (a background image, a config file), alone or at the
+// end of a path or URL; any other text, such as a longer name ending the same way, is no link.
+func TestAPolicyNeedsTheResourceFilesItsSettingsName(t *testing.T) {
+	s := edited(t, "set", "policies", `[{"policyId": "pw", "name": "Walls", "policyDeploymentScope": "DEVICE", "deviceId": "dev-1",
+		"configurationAttributes": [
+			{"name": "device.background.image", "currentValue": "wallpaper.png", "paramArray": null, "param2DArray": null},
+			{"name": "device.provisioning.file", "currentValue": null,
+				"paramArray": [{"currentValue": "https://files.example/x/cfg%20a.xml"}], "param2DArray": [{"currentValue": "/res/dir.xml"}]},
+			{"name": "other", "currentValue": "my-wallpaper.png"}]}]`,
+		"set", "resource_files", `[{"fileName": "wallpaper.png"}, {"fileName": "cfg a.xml"}, {"fileName": "dir.xml"}, {"fileName": "unused.png"}]`)
+	g := mustGraph(t, s)
+	eq(t, dsts(g.Deps["Policy:pw"]), map[string]string{"Device:dev-1": "deviceId",
+		"ResourceFile:wallpaper.png": "device.background.image", "ResourceFile:cfg a.xml": "device.provisioning.file",
+		"ResourceFile:dir.xml": "device.provisioning.file"})
+	eq(t, keysOf(g.NeededBy("ResourceFile:wallpaper.png")), []string{"Policy:pw"})
+	eq(t, len(g.NeededBy("ResourceFile:unused.png")), 0)
+	eq(t, g.Records["ResourceFile:wallpaper.png"].Name, "wallpaper.png")
+	if !DependentTypes["ResourceFile"]["Policy"] {
+		t.Fatal("a policy can depend on a resource file: its used-by must say may be incomplete")
+	}
 }

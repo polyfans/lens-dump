@@ -10,7 +10,7 @@ type ApiError struct{ Msg string }
 
 func (e *ApiError) Error() string { return e.Msg }
 
-var Stages = []string{"sites", "rooms", "tags", "devices", "policies", "device_groups", "users", "user_groups"}
+var Stages = []string{"sites", "rooms", "tags", "devices", "policies", "device_groups", "users", "user_groups", "resource_files"}
 
 // Snapshot is raw API data: Tables[stage] is the decoded value as fetched or loaded, unvalidated.
 type Snapshot struct {
@@ -60,6 +60,14 @@ func LoadSnapshot(data []byte) (*Snapshot, error) {
 			return nil, notSnapshot("unexpected key '%s'", f.Key)
 		}
 		seen[f.Key] = true
+	}
+	if !seen["resource_files"] && seen["complete"] {
+		// Saved before resource files were fetched: none read, so unknown rather than none.
+		seen["resource_files"] = true
+		s.Tables["resource_files"] = []any{}
+		if _, ok := s.Complete.Get("resource_files"); !ok {
+			s.Complete = append(append(Obj{}, s.Complete...), Field{"resource_files", false})
+		}
 	}
 	for _, k := range want {
 		if !seen[k] {

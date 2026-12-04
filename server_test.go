@@ -118,7 +118,7 @@ func TestViewMatchesTheFixture(t *testing.T) {
 	getJSON(t, testHandler(t, g), "/tok/api/view", &v)
 	eq(t, v.TenantLine, TenantLine(g.Tenant, g.Counts(), g.IncompleteTypes()))
 	eq(t, v.Legend, Legend)
-	eq(t, headers(v), []string{"Sites (2)", "Rooms (3)", "Tags (2)", "Devices (7)", "Policies (3?)", "Device groups (1)", "Users (1?)", "User groups (1?)"})
+	eq(t, headers(v), []string{"Sites (2)", "Rooms (3)", "Tags (2)", "Devices (7)", "Policies (3?)", "Device groups (1)", "Users (1?)", "User groups (1?)", "Resource files (1)"})
 	eq(t, v.Groups[0].Rows, []viewRow{{"Site:site-b", "Aachen Lab", false}, {"Site:site-a", "Berlin HQ", false}}) // by name
 	var bt *viewFamily
 	for i, f := range v.Groups[3].Families {
@@ -137,7 +137,7 @@ func TestViewMatchesTheFixture(t *testing.T) {
 func TestViewFilterKeepsIncompleteMarks(t *testing.T) {
 	var v viewResp
 	getJSON(t, fixtureHandler(t), "/tok/api/view?filter=POL-1", &v) // case-insensitive
-	eq(t, headers(v), []string{"Sites (0)", "Rooms (0)", "Tags (0)", "Devices (0)", "Policies (1?)", "Device groups (0)", "Users (0?)", "User groups (0?)"})
+	eq(t, headers(v), []string{"Sites (0)", "Rooms (0)", "Tags (0)", "Devices (0)", "Policies (1?)", "Device groups (0)", "Users (0?)", "User groups (0?)", "Resource files (0)"})
 	eq(t, len(v.Groups[3].Families), 0)
 	eq(t, v.Groups[4].Rows[0].Key, "Policy:pol-1")
 }
