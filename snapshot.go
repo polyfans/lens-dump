@@ -69,6 +69,10 @@ func LoadSnapshot(data []byte) (*Snapshot, error) {
 			s.Complete = append(append(Obj{}, s.Complete...), Field{"resource_files", false})
 		}
 	}
+	// Saved by the build that kept every policy setting value: drop them, as a fetch does now.
+	pl, _ := s.Tables["policies"].([]any)
+	fl, _ := s.Tables["resource_files"].([]any)
+	scrubSettings(pl, fl)
 	for _, k := range want {
 		if !seen[k] {
 			return nil, notSnapshot("missing key '%s'", k)

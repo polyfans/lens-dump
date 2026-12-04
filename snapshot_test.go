@@ -77,3 +77,19 @@ func TestASnapshotWithoutResourceFilesStillOpens(t *testing.T) {
 		t.Fatal(g.IncompleteTypes(), g.Counts())
 	}
 }
+
+// A snapshot saved by the build that kept every setting value is cleaned when opened: the page, the ticks saved
+// into it and Export never carry such a value on.
+func TestOpeningASnapshotDropsPolicySettingValues(t *testing.T) {
+	s := loadFixture(t)
+	s.Tables["policies"] = jsonRows(t, `[{"policyId": "p1", "configurationAttributes": [
+		{"name": "reg.1.auth.password", "currentValue": "hunter2"}, {"name": "bg", "currentValue": "/x/wallpaper.png"}]}]`)
+	back, err := LoadSnapshot(s.JSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(back.JSON())
+	if strings.Contains(js, "hunter2") || !strings.Contains(js, `"currentValue": "wallpaper.png"`) {
+		t.Fatal(js)
+	}
+}

@@ -589,3 +589,26 @@ func TestResourceFilesArePagedByOffsetAndCheckedAgainstTheTotal(t *testing.T) {
 		t.Fatal("an empty page that claims more was accepted:", err)
 	}
 }
+
+// Policy settings can hold passwords and keys, and a snapshot is exported to other people: a setting keeps its
+// name, and a value only as the resource file name it refers to (never a URL with its query, never anything else).
+func TestPolicySettingsKeepOnlyTheFileNamesTheyUse(t *testing.T) {
+	f := lens(map[string][]any{"getAllResourceFiles": {conn(ids("fileName", "a.png"), nil, false, "total", 1)}})
+	f.policies["DEVICE"] = []any{m{"policyId": "p1", "name": "P", "policyDeploymentScope": "DEVICE", "deviceId": "dev-1",
+		"configurationAttributes": []any{
+			m{"name": "reg.1.auth.password", "currentValue": "hunter2", "paramArray": nil, "param2DArray": nil},
+			m{"name": "device.background.image", "currentValue": "https://files.example/t/a.png?sig=abc"},
+			m{"name": "list", "currentValue": nil, "paramArray": []any{m{"currentValue": "psk-secret"}, m{"currentValue": "a.png"}}}}}}
+	s := mustRun(t, f)
+	js := string(s.JSON())
+	for _, leak := range []string{"hunter2", "sig=abc", "files.example", "psk-secret"} {
+		if strings.Contains(js, leak) {
+			t.Error("snapshot holds", leak)
+		}
+	}
+	if !strings.Contains(js, "reg.1.auth.password") {
+		t.Error("setting names are dropped")
+	}
+	g := mustGraph(t, s)
+	eq(t, dsts(g.Deps["Policy:p1"])["ResourceFile:a.png"], "device.background.image")
+}

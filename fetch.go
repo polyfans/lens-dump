@@ -295,6 +295,52 @@ func (c *Client) resourceFiles(token string, p Progress) ([]any, bool, error) {
 	}
 }
 
+// scrubSettings keeps of every policy setting its name and, where a value refers to a resource file, that file's
+// name; every other value becomes null. Settings can hold passwords and keys, and a snapshot is sent to people.
+func scrubSettings(policies, files []any) {
+	var names []string
+	for _, f := range files {
+		fo, _ := f.(Obj)
+		if n, ok := fo.Get("fileName"); ok {
+			if s, ok := n.(string); ok && s != "" {
+				names = append(names, s)
+			}
+		}
+	}
+	keep := func(o Obj) {
+		for i := range o {
+			if o[i].Key != "currentValue" {
+				continue
+			}
+			v, _ := o[i].Val.(string)
+			o[i].Val = nil
+			for _, n := range names {
+				if v != "" && namesFile(v, n) {
+					o[i].Val = n
+					break
+				}
+			}
+		}
+	}
+	for _, p := range policies {
+		po, _ := p.(Obj)
+		attrs, _ := po.Get("configurationAttributes")
+		l, _ := attrs.([]any)
+		for _, a := range l {
+			ao, _ := a.(Obj)
+			keep(ao)
+			for _, k := range []string{"paramArray", "param2DArray"} {
+				items, _ := ao.Get(k)
+				il, _ := items.([]any)
+				for _, it := range il {
+					io, _ := it.(Obj)
+					keep(io)
+				}
+			}
+		}
+	}
+}
+
 func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error) {
 	if p == nil {
 		p = func(string, int, any) {}
@@ -359,6 +405,7 @@ func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error
 		return nil, err
 	}
 	t["resource_files"] = files
+	scrubSettings(t["policies"].([]any), files)
 	complete := map[string]bool{}
 	for _, s := range Stages {
 		complete[s] = true
