@@ -609,6 +609,15 @@ func TestPolicySettingsKeepOnlyTheFileNamesTheyUse(t *testing.T) {
 	if !strings.Contains(js, "reg.1.auth.password") {
 		t.Error("setting names are dropped")
 	}
+	// A dropped value leaves no field behind: no null, no empty list.
+	for _, empty := range []string{`"currentValue": null`, `"paramArray": null`, `"param2DArray": null`, `"paramArray": []`} {
+		if strings.Contains(js, empty) {
+			t.Error("snapshot holds", empty)
+		}
+	}
+	if strings.Count(js, `"currentValue": "a.png"`) != 2 { // the background setting and the list item
+		t.Error("a value naming a file was dropped:\n", js)
+	}
 	g := mustGraph(t, s)
 	eq(t, dsts(g.Deps["Policy:p1"])["ResourceFile:a.png"], "device.background.image")
 }

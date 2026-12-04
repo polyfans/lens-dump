@@ -296,7 +296,8 @@ func (c *Client) resourceFiles(token string, p Progress) ([]any, bool, error) {
 }
 
 // scrubSettings keeps of every policy setting its name and, where a value refers to a resource file, that file's
-// name; every other value becomes null. Settings can hold passwords and keys, and a snapshot is sent to people.
+// name; every other value, and a list left empty, is dropped. Settings can hold passwords and keys, and a
+// snapshot is sent to people.
 func scrubSettings(policies, files []any) {
 	var names []string
 	for _, f := range files {
@@ -307,36 +308,45 @@ func scrubSettings(policies, files []any) {
 			}
 		}
 	}
-	keep := func(o Obj) {
-		for i := range o {
-			if o[i].Key != "currentValue" {
-				continue
-			}
-			v, _ := o[i].Val.(string)
-			o[i].Val = nil
+	file := func(o Obj) any {
+		v, _ := o.Get("currentValue")
+		if s, ok := v.(string); ok && s != "" {
 			for _, n := range names {
-				if v != "" && namesFile(v, n) {
-					o[i].Val = n
-					break
+				if namesFile(s, n) {
+					return n
 				}
 			}
 		}
+		return nil
 	}
 	for _, p := range policies {
 		po, _ := p.(Obj)
 		attrs, _ := po.Get("configurationAttributes")
 		l, _ := attrs.([]any)
-		for _, a := range l {
+		for i, a := range l {
 			ao, _ := a.(Obj)
-			keep(ao)
+			out := Obj{}
+			if n, ok := ao.Get("name"); ok {
+				out = append(out, Field{"name", n})
+			}
+			if n := file(ao); n != nil {
+				out = append(out, Field{"currentValue", n})
+			}
 			for _, k := range []string{"paramArray", "param2DArray"} {
 				items, _ := ao.Get(k)
 				il, _ := items.([]any)
+				kept := []any{}
 				for _, it := range il {
 					io, _ := it.(Obj)
-					keep(io)
+					if n := file(io); n != nil {
+						kept = append(kept, Obj{{"currentValue", n}})
+					}
+				}
+				if len(kept) > 0 {
+					out = append(out, Field{k, kept})
 				}
 			}
+			l[i] = out
 		}
 	}
 }

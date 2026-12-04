@@ -89,7 +89,8 @@ func TestOpeningASnapshotDropsPolicySettingValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(back.JSON())
-	if strings.Contains(js, "hunter2") || !strings.Contains(js, `"currentValue": "wallpaper.png"`) {
+	if strings.Contains(js, "hunter2") || strings.Contains(js, "null") && strings.Contains(js, `"currentValue": null`) ||
+		!strings.Contains(js, `"currentValue": "wallpaper.png"`) {
 		t.Fatal(js)
 	}
 }
