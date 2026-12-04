@@ -76,6 +76,12 @@ nachweisen (siehe *Erster Lauf*), daher steht über dem Baum "may be incomplete"
 Standort oder eine Gerätegruppe enthält. Mit der Maus über einem ausgegrauten Kästchen, oder nach Auswahl des
 Datensatzes, steht, warum er dabei ist ("needed by …", "applies to …").
 
+Jede Gruppe im Baum (ein Typ, eine Gerätefamilie, ein Modell) hat ebenfalls ein Kästchen: Es hakt alles darunter ab,
+was noch nicht dabei ist, oder, wenn alles dabei ist, nimmt es die Haken darunter wieder heraus (Datensätze, die ein
+anderer Haken mitzieht, bleiben). Es ist halb abgehakt, wenn nur ein Teil der Gruppe dabei ist, und die Gruppe zeigt,
+wie viele ihrer Datensätze in der Migration sind ("· 3 in migration"). Solange ein Filter eingegeben ist, wirkt ein
+Gruppenkästchen auf die angezeigten Datensätze. **Untick all** (über dem Baum) leert die Liste nach einer Rückfrage.
+
 **Wo die Haken gespeichert werden** (bei jedem Klick gespeichert, beim Start gelesen):
 
 1. `--migration DATEI`, falls angegeben;

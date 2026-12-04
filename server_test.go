@@ -382,3 +382,24 @@ func TestPageHandlesMissingTicksAndTickRaces(t *testing.T) {
 		t.Error("a tick still re-selects the record")
 	}
 }
+
+func TestTickEndpointTakesSeveralKeys(t *testing.T) {
+	h := fixtureHandler(t)
+	w := post(t, h, "/tok/api/tick", "application/json", "", `{"keys":["Device:dev-1","Tag:tag-fin"],"ticked":true}`)
+	eq(t, w.Code, 200)
+	eq(t, decodeTick(t, w).Selected, []string{"Device:dev-1", "Tag:tag-fin"})
+	w = post(t, h, "/tok/api/tick", "application/json", "", `{"keys":["Device:dev-1","Tag:tag-fin"],"ticked":false}`)
+	eq(t, len(decodeTick(t, w).Selected), 0)
+	eq(t, post(t, h, "/tok/api/tick", "application/json", "", `{"keys":["Device:nope"],"ticked":true}`).Code, 409)
+}
+
+// Group boxes (tick or untick everything under a type, family or model), a count of ticked records per group,
+// and an "Untick all" that asks first.
+func TestPageHasGroupBoxesCountsAndUntickAll(t *testing.T) {
+	p := page(t)
+	for _, want := range []string{"indeterminate", "keys: keys", `>Untick all</button>`, "confirm(", " in migration\""} {
+		if !strings.Contains(p, want) {
+			t.Error("page lacks", want)
+		}
+	}
+}

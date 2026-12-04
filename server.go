@@ -237,15 +237,20 @@ func NewHandler(g *Graph, ticks *Ticks, token string, port int) http.Handler {
 				return
 			}
 			var req struct {
-				Key    string `json:"key"`
-				Ticked bool   `json:"ticked"`
+				Key    string   `json:"key"`
+				Keys   []string `json:"keys"` // a group box or "Untick all": one change, one save
+				Ticked bool     `json:"ticked"`
 			}
 			if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 				http.Error(w, "bad request", http.StatusBadRequest)
 				return
 			}
 			// A failed save is reported in the state (saveError) and the tick is kept; a refused change is 409.
-			if err := ticks.Set(req.Key, req.Ticked); err != nil && !errors.Is(err, errNotSaved) {
+			set := func() error { return ticks.Set(req.Key, req.Ticked) }
+			if req.Keys != nil {
+				set = func() error { return ticks.SetMany(req.Keys, req.Ticked) }
+			}
+			if err := set(); err != nil && !errors.Is(err, errNotSaved) {
 				status = http.StatusConflict
 			}
 			body = tickState(ticks)

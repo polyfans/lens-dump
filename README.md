@@ -70,6 +70,12 @@ later snapshot may give that id to another record; it still comes along when a t
 "may be incomplete" whenever the list holds a device, site or device group. Hover a greyed box, or select the record,
 to see why it is in ("needed by …", "applies to …").
 
+Every group in the tree (a type, a device family, a model) has a box too: it ticks everything under it that is not
+in yet, or, when all of it is in, unticks what under it was ticked (records another tick pulls in stay). It is half
+ticked when only some of the group is in, and the group says how many of its records are in the migration
+("· 3 in migration"). While a filter is typed, a group box acts on the records shown. **Untick all** (above the tree)
+empties the list after asking.
+
 **Where the ticks are kept** (saved on every click, read at start):
 
 1. `--migration FILE` if given;

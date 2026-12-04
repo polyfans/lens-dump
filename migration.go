@@ -324,6 +324,37 @@ func (t *Ticks) Set(key string, on bool) error {
 	return t.saved(t.save())
 }
 
+// SetMany ticks or unticks several keys as one change and one save: a group box, or "Untick all". Ticking is
+// refused as a whole if any key cannot be ticked. Unticking takes every given key out of the explicit ticks,
+// even one another tick pulls in (it stays in the set, pulled in); keys not ticked are ignored.
+func (t *Ticks) SetMany(keys []string, on bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.blocked != "" {
+		return errors.New(t.blocked)
+	}
+	sel := slices.Clone(t.selected)
+	for _, k := range keys {
+		i := slices.Index(sel, k)
+		switch {
+		case on && i >= 0:
+		case on && t.g.Records[k] == nil:
+			return fmt.Errorf("%s is not in the data", k)
+		case on && IsSynthetic(t.g.Records[k]):
+			return fmt.Errorf("%s has no id of its own and cannot be ticked", k)
+		case on:
+			sel = append(sel, k)
+		case i >= 0:
+			sel = slices.Delete(sel, i, i+1)
+		}
+	}
+	if slices.Equal(sel, t.selected) {
+		return nil
+	}
+	t.selected = sel
+	return t.saved(t.save())
+}
+
 // save writes the ticks file, unless it changed on disk since this process last read or wrote it (a second
 // window on the same file, or a snapshot refreshed by another run) or the file is marked read-only.
 func (t *Ticks) save() error {

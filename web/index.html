@@ -34,7 +34,8 @@ section { background: var(--panel); border: 1px solid var(--line); border-radius
 #mig-msg:empty { display: none; }
 #mig-missing { flex-basis: 100%; }
 #mig-missing:empty { display: none; }
-#mig-missing button { font: inherit; margin-left: 1ch; }
+#mig-missing button, #untick-all { font: inherit; margin-left: 1ch; }
+summary input { margin: 0 .4em 0 0; vertical-align: -2px; }
 .rowline { display: flex; align-items: center; gap: .3em; }
 .rowline input { margin: 0; flex: none; }
 .status { margin: -4px 0 8px; }
@@ -93,7 +94,7 @@ footer { padding: 6px 12px; border-top: 1px solid var(--line); color: var(--dim)
 <main>
   <section id="left">
     <input id="filter" type="search" placeholder="filter by name… ( / )" autocomplete="off" spellcheck="false" aria-label="filter by name">
-    <div id="migration"><span id="mig-count"></span><a id="export" href="api/export" download>Export</a><span id="mig-msg"></span><div id="mig-missing"></div></div>
+    <div id="migration"><span id="mig-count"></span><a id="export" href="api/export" download>Export</a><button id="untick-all" type="button" disabled>Untick all</button><span id="mig-msg"></span><div id="mig-missing"></div></div>
     <div id="tree" role="tree"></div>
   </section>
   <div id="right">
@@ -108,7 +109,7 @@ footer { padding: 6px 12px; border-top: 1px solid var(--line); color: var(--dim)
 // Data is written with textContent and createElement only.
 const MARK_CLASS = {"●": "m-sel", "▲": "m-up", "▼": "m-down", "▽": "m-indirect"};
 const $ = id => document.getElementById(id);
-const state = {sel: null, record: null, rows: new Map(), boxes: new Map(), migration: null, expanded: false, viewSeq: 0, recordSeq: 0, tickSeq: 0};
+const state = {sel: null, record: null, rows: new Map(), boxes: new Map(), groups: [], migration: null, expanded: false, viewSeq: 0, recordSeq: 0, tickSeq: 0};
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -162,6 +163,17 @@ function applyTicks() {
     cb.disabled = !!m.blocked || (!!x && x.implied) || synth;
     cb.title = x ? x.why : synth ? "no id of its own: cannot be ticked" : "";
   }
+  // A group box is ticked when everything under it that can be is in, half-ticked when some of it is.
+  const sel = new Set(m.selected);
+  for (const g of state.groups) {
+    const n = g.keys.filter(k => inc.has(k)).length;
+    const tickable = g.keys.filter(k => !inc.has(k) && !state.boxes.get(k).dataset.synthetic).length;
+    g.cb.checked = n > 0 && tickable === 0;
+    g.cb.indeterminate = n > 0 && tickable > 0;
+    g.cb.disabled = !!m.blocked || (g.cb.checked ? !g.keys.some(k => sel.has(k)) : tickable === 0);
+    g.count.textContent = n ? " · " + n + " in migration" : "";
+  }
+  $("untick-all").disabled = !!m.blocked || m.selected.length === 0;
 }
 
 function drawMigration() {
@@ -197,12 +209,25 @@ async function loadMigration() {
   drawMigration();
 }
 
-async function tick(key, on) {
+function tick(key, on) { return send({key: key, ticked: on}); }
+
+// A group box ticks what under it is not in yet, or unticks what under it was ticked; one request, one save.
+function groupTick(g) {
+  const m = state.migration;
+  if (!m) return;
+  const inc = new Set(m.included.map(x => x.key));
+  const keys = g.cb.checked
+    ? g.keys.filter(k => !inc.has(k) && !state.boxes.get(k).dataset.synthetic)
+    : g.keys.filter(k => m.selected.includes(k));
+  send({keys: keys, ticked: g.cb.checked});
+}
+
+async function send(body) {
   const seq = ++state.tickSeq;
   let r;
   try {
     r = await fetch("api/tick", {method: "POST", headers: {"Content-Type": "application/json"},
-                                 body: JSON.stringify({key: key, ticked: on}), cache: "no-store"});
+                                 body: JSON.stringify(body), cache: "no-store"});
   } catch (e) { showError(e); applyTicks(); return; }
   if (r.status !== 200 && r.status !== 409) { showError(new Error("api/tick: HTTP " + r.status)); applyTicks(); return; }
   const m = await r.json(); // a refused change (409) still answers with the state, so the boxes snap back
@@ -212,10 +237,19 @@ async function tick(key, on) {
   drawMigration();
 }
 
-function group(header, open) {
+// A group of the tree, with a box for everything under it (keys) and its count of ticked records.
+function group(header, open, keys) {
   const d = el("details");
   d.open = open;
-  d.append(el("summary", "", header));
+  const s = el("summary");
+  const cb = el("input");
+  cb.type = "checkbox";
+  cb.setAttribute("aria-label", "include all of " + header + " in the migration");
+  const g = {cb: cb, count: el("span", "dim"), keys: keys};
+  cb.addEventListener("change", () => groupTick(g));
+  state.groups.push(g);
+  s.append(cb, document.createTextNode(header), g.count);
+  d.append(s);
   return d;
 }
 
@@ -231,17 +265,20 @@ async function loadView() {
   $("legend").textContent = v.legend;
   state.rows = new Map();
   state.boxes = new Map();
+  state.groups = [];
   const tree = $("tree");
   tree.replaceChildren();
   // Collapsed by default; while a filter is typed, open everything so the matches are visible.
   const open = $("filter").value !== "";
+  const keys = rows => rows.map(r => r.key);
   for (const g of v.groups) {
-    const d = group(g.header, open);
+    const all = g.families ? g.families.flatMap(f => f.models.flatMap(m => keys(m.rows))) : keys(g.rows);
+    const d = group(g.header, open, all);
     if (g.families) {
       for (const f of g.families) {
-        const fd = group(f.header, open);
+        const fd = group(f.header, open, f.models.flatMap(m => keys(m.rows)));
         for (const m of f.models) {
-          const md = group(m.header, open);
+          const md = group(m.header, open, keys(m.rows));
           const rows = el("div", "rows");
           for (const r of m.rows) rows.append(rowButton(r));
           md.append(rows);
@@ -371,6 +408,13 @@ function reveal(key) {
   for (let d = b.parentElement; d; d = d.parentElement) if (d.tagName === "DETAILS") d.open = true;
   b.scrollIntoView({block: "nearest"});
 }
+
+$("untick-all").addEventListener("click", () => {
+  const m = state.migration;
+  if (!m || !m.selected.length) return;
+  if (!confirm("Untick all " + m.selected.length + " ticked records? The migration list will be empty.")) return;
+  send({keys: m.selected.slice(), ticked: false});
+});
 
 let filterTimer;
 $("filter").addEventListener("input", () => { clearTimeout(filterTimer); filterTimer = setTimeout(loadView, 120); });

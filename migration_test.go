@@ -440,3 +440,32 @@ func TestAPolicyBringsTheResourceFilesItUses(t *testing.T) {
 	eq(t, whys(g.MigrationSet([]string{"Policy:pw"})), map[string]string{"Policy:pw": "selected", "ResourceFile:wallpaper.png": "needed by Walls"})
 	eq(t, whys(g.MigrationSet([]string{"ResourceFile:wallpaper.png"})), map[string]string{"ResourceFile:wallpaper.png": "selected"})
 }
+
+// A group box ticks or unticks every record under it in one change and one save.
+func TestSetManyTicksAndUnticksAGroupAtOnce(t *testing.T) {
+	m := filepath.Join(t.TempDir(), "migration.json")
+	tk, _ := openTicks(t, fixturePath, m, false)
+	if err := tk.SetMany([]string{"Device:dev-1", "Tag:tag-fin", "Device:dev-1"}, true); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, savedSelected(t, m), []string{"Device:dev-1", "Tag:tag-fin"})
+	// Unticking a group may take a record another tick pulls in: it stays in the set, pulled in, not ticked.
+	if err := tk.SetMany([]string{"Tag:tag-fin", "Device:nope"}, false); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, tk.State().Selected, []string{"Device:dev-1"})
+	// "Untick all": back to nothing.
+	if err := tk.SetMany(tk.State().Selected, false); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, len(tk.State().Included), 0)
+	eq(t, savedSelected(t, m), []string{})
+}
+
+func TestSetManyRefusesAllWhenOneKeyCannotBeTicked(t *testing.T) {
+	tk, _ := openTicks(t, fixturePath, filepath.Join(t.TempDir(), "m.json"), false)
+	if err := tk.SetMany([]string{"Tag:tag-fin", "Device:nope"}, true); err == nil {
+		t.Fatal("an unknown key was accepted")
+	}
+	eq(t, len(tk.State().Selected), 0)
+}
