@@ -1,0 +1,249 @@
+{
+  "tenant": {
+    "id": "tenant-1",
+    "name": "Fixture Tenant",
+    "deviceCount": 7,
+    "memberCount": 3
+  },
+  "sites": [
+    {
+      "id": "site-a",
+      "name": "Berlin HQ",
+      "deviceCount": 3,
+      "roomCount": 1,
+      "tags": [
+        {
+          "id": "tag-mtr"
+        }
+      ]
+    },
+    {
+      "id": "site-b",
+      "name": "Aachen Lab",
+      "deviceCount": 0,
+      "roomCount": 1,
+      "tags": []
+    }
+  ],
+  "rooms": [
+    {
+      "id": "room-1",
+      "name": "3.14 Standup",
+      "deviceCount": 1,
+      "site": {
+        "id": "site-a"
+      },
+      "tags": [
+        {
+          "id": "tag-mtr"
+        }
+      ]
+    },
+    {
+      "id": "room-2",
+      "name": "room-2",
+      "deviceCount": 0,
+      "site": null,
+      "tags": []
+    },
+    {
+      "id": "room-unrelated",
+      "name": "room-unrelated",
+      "deviceCount": 0,
+      "site": {
+        "id": "site-b"
+      },
+      "tags": []
+    }
+  ],
+  "tags": [
+    {
+      "id": "tag-mtr",
+      "name": "mtr",
+      "deviceCount": 1,
+      "siteCount": 1,
+      "roomCount": 1
+    },
+    {
+      "id": "tag-fin",
+      "name": "tag-fin",
+      "deviceCount": 1,
+      "siteCount": 0,
+      "roomCount": 0
+    }
+  ],
+  "devices": [
+    {
+      "id": "dev-1",
+      "name": "Device-42",
+      "site": {
+        "id": "site-a"
+      },
+      "room": {
+        "id": "room-1"
+      },
+      "lensTags": [
+        {
+          "id": "tag-mtr"
+        },
+        {
+          "id": "tag-fin"
+        }
+      ],
+      "containers": [],
+      "hardwareFamily": "BT Adapter Family",
+      "hardwareModel": "BT700",
+      "model": {
+        "hardwareFamily": {
+          "policyFamilyId": "BT Adapter Group"
+        }
+      },
+      "groupMembership": [
+        "group-1"
+      ],
+      "user": {
+        "id": "user-1"
+      }
+    },
+    {
+      "id": "dev-orphan",
+      "name": "dev-orphan",
+      "site": null,
+      "room": null,
+      "lensTags": [],
+      "containers": [],
+      "hardwareFamily": null,
+      "hardwareModel": null,
+      "model": null
+    },
+    {
+      "id": "dev-parent",
+      "name": "dev-parent",
+      "site": {
+        "id": "site-a"
+      },
+      "room": null,
+      "lensTags": [],
+      "containers": [],
+      "contains": [
+        {
+          "id": "dev-child"
+        }
+      ]
+    },
+    {
+      "id": "dev-child",
+      "name": "dev-child",
+      "site": {
+        "id": "site-a"
+      },
+      "room": null,
+      "lensTags": [],
+      "containers": [
+        {
+          "id": "dev-parent"
+        }
+      ]
+    },
+    {
+      "id": "dev-x",
+      "name": "dev-x",
+      "site": null,
+      "room": null,
+      "lensTags": [],
+      "containers": [
+        {
+          "id": "dev-y"
+        }
+      ]
+    },
+    {
+      "id": "dev-y",
+      "name": "dev-y",
+      "site": null,
+      "room": null,
+      "lensTags": [],
+      "containers": [
+        {
+          "id": "dev-x"
+        }
+      ]
+    },
+    {
+      "id": "dev-dangling",
+      "name": "dev-dangling",
+      "site": {
+        "id": "site-missing"
+      },
+      "room": null,
+      "lensTags": [],
+      "containers": []
+    }
+  ],
+  "policies": [
+    {
+      "policyId": "pol-1",
+      "name": "pol-1",
+      "deviceId": "dev-1",
+      "siteId": null,
+      "groupId": null,
+      "policyType": "SOFTWARE",
+      "policyDeploymentScope": "DEVICE"
+    },
+    {
+      "policyId": "pol-site",
+      "name": "pol-site",
+      "deviceId": null,
+      "siteId": "site-a",
+      "groupId": null,
+      "policyType": "SOFTWARE",
+      "policyDeploymentScope": "SITE"
+    },
+    {
+      "policyId": "pol-group",
+      "name": "pol-group",
+      "deviceId": null,
+      "siteId": null,
+      "groupId": "group-1",
+      "policyType": "SOFTWARE",
+      "policyDeploymentScope": "GROUP"
+    }
+  ],
+  "device_groups": [
+    {
+      "id": "group-1",
+      "name": "Meeting rooms",
+      "deviceCount": 1
+    }
+  ],
+  "users": [
+    {
+      "user_id": "user-1",
+      "name": "Ada",
+      "email": "ada@example.invalid",
+      "groups": [
+        {
+          "id": "ugrp-1"
+        }
+      ]
+    }
+  ],
+  "user_groups": [
+    {
+      "id": "ugrp-1",
+      "name": "Admins",
+      "description": null,
+      "source": "LENS"
+    }
+  ],
+  "complete": {
+    "sites": true,
+    "rooms": true,
+    "tags": true,
+    "devices": true,
+    "policies": false,
+    "device_groups": true,
+    "users": false,
+    "user_groups": false
+  }
+}

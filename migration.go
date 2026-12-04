@@ -1,0 +1,327 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+)
+
+// Included is one record of a migration set: why it is in, whether the data has it, and whether another
+// record in the set pulls it in (its box is then ticked and cannot be unticked).
+type Included struct {
+	Key, Type, ID, Name, Why string
+	Missing, Implied         bool
+}
+
+// MigrationSet is what migrating selected takes, from the user's point of view: everything a record needs, and
+// every policy that applies to it (a device is expected to behave the same afterwards). A policy brings nothing
+// itself, or one X52 would pull in its family policy and through it every device of the family. What merely
+// uses a record (a site's rooms and devices) never comes along.
+func (g *Graph) MigrationSet(selected []string) []Included {
+	out, _ := g.closure(selected)
+	isSel := map[string]bool{}
+	for _, k := range selected {
+		isSel[k] = true
+	}
+	reach := map[string]map[string]bool{} // selected key -> what it alone pulls in
+	for k := range isSel {
+		_, reach[k] = g.closure([]string{k})
+	}
+	for i := range out {
+		s := out[i].Key
+		if !isSel[s] {
+			out[i].Implied = true
+			continue
+		}
+		// Implied only by a tick that s does not itself pull in: in a containment cycle neither side locks the
+		// other, so ticking dev-x keeps its own box free and ticking both leaves a way out.
+		for t := range isSel {
+			if t != s && reach[t][s] && !reach[s][t] {
+				out[i].Implied = true
+			}
+		}
+	}
+	return out
+}
+
+// closure walks breadth-first from start in the given order; first reach names the why.
+func (g *Graph) closure(start []string) ([]Included, map[string]bool) {
+	var out []Included
+	in := map[string]bool{}
+	var queue []string
+	add := func(k, why string) {
+		if in[k] {
+			return
+		}
+		x := Included{Key: k, Name: k, Why: why, Missing: true}
+		x.Type, x.ID, _ = strings.Cut(k, ":")
+		if r := g.Records[k]; r != nil {
+			x.Type, x.ID, x.Name, x.Missing = r.Type, r.ID, r.Name, false
+		}
+		in[k] = true
+		out = append(out, x)
+		queue = append(queue, k)
+	}
+	for _, k := range start {
+		add(k, "selected")
+	}
+	for len(queue) > 0 {
+		k := queue[0]
+		queue = queue[1:]
+		r := g.Records[k]
+		if r == nil || r.Type == "Policy" {
+			continue
+		}
+		for _, e := range g.Deps[k] {
+			add(e.Dst, "needed by "+r.Name)
+		}
+		for _, e := range g.Rdeps[k] {
+			if src := g.Records[e.Src]; src != nil && src.Type == "Policy" {
+				add(e.Src, "applies to "+r.Name)
+			}
+		}
+	}
+	return out, in
+}
+
+// MigrationMayBeIncomplete: Policies are never proven complete, so an unreturned policy could apply to any
+// Device, Site or DeviceGroup in the set.
+func (g *Graph) MigrationMayBeIncomplete(set []Included) bool {
+	if !g.IncompleteTypes()["Policy"] {
+		return false
+	}
+	for _, x := range set {
+		if !x.Missing && (x.Type == "Device" || x.Type == "Site" || x.Type == "DeviceGroup") {
+			return true
+		}
+	}
+	return false
+}
+
+// TicksDocument is the migration section / migration.json: only "selected" is read back, "included" is
+// recomputed from the data each time, so implied ticks always match it.
+func (g *Graph) TicksDocument(selected []string) Obj {
+	set := g.MigrationSet(selected)
+	id, _ := g.Tenant.Get("id")
+	name, _ := g.Tenant.Get("name")
+	sel := []any{}
+	for _, k := range selected {
+		sel = append(sel, k)
+	}
+	inc := []any{}
+	for _, x := range set {
+		inc = append(inc, Obj{{"key", x.Key}, {"type", x.Type}, {"id", x.ID}, {"name", x.Name}, {"why", x.Why},
+			{"missing", x.Missing}, {"implied", x.Implied}})
+	}
+	return Obj{{"tenant", Obj{{"id", id}, {"name", name}}}, {"selected", sel}, {"included", inc},
+		{"mayBeIncomplete", g.MigrationMayBeIncomplete(set)}}
+}
+
+func notTicks(what string) error { return errors.New("not a lens-dump ticks file: " + what) }
+
+// ParseTicks reads the tenant id and the explicit ticks of a migration section or migration.json.
+func ParseTicks(v any) (string, []string, error) {
+	o, ok := v.(Obj)
+	if !ok {
+		return "", nil, notTicks("not an object")
+	}
+	tv, _ := o.Get("tenant")
+	to, _ := tv.(Obj)
+	idv, _ := to.Get("id")
+	id, ok := idv.(string)
+	if !ok {
+		return "", nil, notTicks("tenant.id is not a string")
+	}
+	sv, ok := o.Get("selected")
+	l, isList := sv.([]any)
+	if !ok || !isList {
+		return "", nil, notTicks("selected is not a list")
+	}
+	sel := []string{}
+	for _, x := range l {
+		k, ok := x.(string)
+		if !ok {
+			return "", nil, notTicks("selected holds a non-string")
+		}
+		sel = append(sel, k)
+	}
+	return id, sel, nil
+}
+
+// writeAtomic replaces path with data, readable by the owner only, and never leaves a half-written file:
+// it writes a temporary file beside it and renames that over the target.
+func writeAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".lens-dump-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	err = f.Chmod(0o600)
+	if err != nil && runtime.GOOS == "windows" {
+		err = nil // no mode bits: the folder's permissions apply
+	}
+	if err == nil {
+		_, err = f.Write(data)
+	}
+	if err == nil {
+		err = f.Sync() // on disk before it replaces the old file: it may be the only copy of a fetch
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
+}
+
+// Ticks holds the explicit ticks and saves them on every change: into the opened snapshot file (inSnapshot)
+// or into a separate ticks file.
+type Ticks struct {
+	mu                 sync.Mutex
+	g                  *Graph
+	snap               *Snapshot
+	path               string
+	inSnapshot         bool
+	selected           []string
+	blocked, saveError string
+	// What the file held when it was last read or written: a save never overwrites anything else.
+	onDisk       []byte
+	onDiskExists bool
+}
+
+type TickState struct {
+	Selected                 []string
+	Included                 []Included
+	MayBeIncomplete          bool
+	Path, Blocked, SaveError string
+}
+
+func OpenTicks(g *Graph, snap *Snapshot, path string, inSnapshot bool) (*Ticks, error) {
+	t := &Ticks{g: g, snap: snap, path: path, inSnapshot: inSnapshot, selected: []string{}}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	t.onDisk, t.onDiskExists = data, err == nil
+	var v any
+	if inSnapshot {
+		if snap.Migration == nil {
+			return t, nil
+		}
+		v = snap.Migration
+	} else {
+		if !t.onDiskExists {
+			return t, nil
+		}
+		if v, err = Decode(data); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, notTicks(err.Error()))
+		}
+	}
+	id, sel, err := ParseTicks(v)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if own, _ := g.Tenant.Get("id"); id != idText(own) {
+		// Neither loaded nor overwritten: a list for one tenant must never be applied to, or replaced by, another.
+		t.blocked = fmt.Sprintf("%s belongs to tenant %s, not %s; ticks are not saved (use --migration to pick another file)",
+			path, id, idText(own))
+		return t, nil
+	}
+	t.selected = sel
+	return t, nil
+}
+
+// Set ticks or unticks key and saves. A save error is returned and shown, and the change is kept in memory.
+func (t *Ticks) Set(key string, on bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.blocked != "" {
+		return errors.New(t.blocked)
+	}
+	i := slices.Index(t.selected, key)
+	switch {
+	case on && i >= 0:
+		return nil
+	case on && t.g.Records[key] == nil:
+		return fmt.Errorf("%s is not in the data", key)
+	case on:
+		t.selected = append(t.selected, key)
+	case i < 0:
+		return fmt.Errorf("%s is not ticked", key)
+	default:
+		for _, x := range t.g.MigrationSet(t.selected) {
+			if x.Key == key && x.Implied {
+				return fmt.Errorf("%s is pulled in by another ticked record and stays in", key)
+			}
+		}
+		t.selected = slices.Delete(t.selected, i, i+1)
+	}
+	err := t.save()
+	t.saveError = ""
+	if err != nil {
+		t.saveError = "ticks not saved: " + err.Error()
+	}
+	return err
+}
+
+// save writes the ticks file, unless it changed on disk since this process last read or wrote it (a second
+// window on the same file, or a snapshot refreshed by another run) or the file is marked read-only.
+func (t *Ticks) save() error {
+	cur, err := os.ReadFile(t.path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if exists := err == nil; exists != t.onDiskExists || !bytes.Equal(cur, t.onDisk) {
+		return fmt.Errorf("%s changed on disk since it was opened; not overwritten (use Export to keep your ticks)", t.path)
+	}
+	if st, err := os.Stat(t.path); err == nil && runtime.GOOS != "windows" && st.Mode().Perm()&0o200 == 0 {
+		return fmt.Errorf("%s is read-only", t.path) // Windows refuses the rename itself
+	}
+	data := t.fileBytes()
+	if err := writeAtomic(t.path, data); err != nil {
+		return err
+	}
+	t.onDisk, t.onDiskExists = data, true
+	return nil
+}
+
+// fileBytes is what the ticks file holds now; the caller holds mu.
+func (t *Ticks) fileBytes() []byte {
+	if !t.inSnapshot {
+		return EncodePython(t.g.TicksDocument(t.selected))
+	}
+	return t.snapshotBytes()
+}
+
+func (t *Ticks) snapshotBytes() []byte {
+	s := *t.snap
+	s.Migration = nil // a snapshot with nothing ticked stays byte-identical to the Python version's
+	if len(t.selected) > 0 {
+		s.Migration = t.g.TicksDocument(t.selected)
+	}
+	return s.JSON()
+}
+
+// Export is the data with the current ticks, as one snapshot file.
+func (t *Ticks) Export() []byte {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.snapshotBytes()
+}
+
+func (t *Ticks) State() TickState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	set := t.g.MigrationSet(t.selected)
+	return TickState{append([]string{}, t.selected...), set, t.g.MigrationMayBeIncomplete(set), t.path, t.blocked, t.saveError}
+}

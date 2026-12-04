@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lens-dump</title>
+<style>
+:root {
+  --bg: #fbfbfa; --panel: #ffffff; --fg: #1d1f21; --dim: #6b7075; --line: #d9dbdd;
+  --hover: #eef1f4; --sel: #e2ebf6; --up: #007c91; --down: #c25700;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17191b; --panel: #1e2124; --fg: #e3e5e8; --dim: #8b9197; --line: #33373b;
+    --hover: #272b2f; --sel: #24364a; --up: #3fc1d6; --down: #f0913a;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--fg);
+  font: 14px/1.45 ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+  display: grid; grid-template-rows: auto 1fr auto; height: 100vh;
+}
+header { padding: 8px 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+main { display: grid; grid-template-columns: minmax(260px, 45%) 1fr; min-height: 0; gap: 8px; padding: 8px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 0; overflow: auto; }
+#left { display: grid; grid-template-rows: auto auto 1fr; overflow: hidden; }
+#migration { margin: 0 8px 6px; display: flex; flex-wrap: wrap; gap: .4em 1.2em; align-items: baseline; }
+#migration a { color: inherit; font-weight: bold; }
+#mig-msg { flex-basis: 100%; color: var(--down); font-weight: bold; }
+#mig-msg:empty { display: none; }
+#mig-missing { flex-basis: 100%; }
+#mig-missing:empty { display: none; }
+#mig-missing button { font: inherit; margin-left: 1ch; }
+.rowline { display: flex; align-items: center; gap: .3em; }
+.rowline input { margin: 0; flex: none; }
+.status { margin: -4px 0 8px; }
+#right { display: grid; grid-template-rows: 1fr 1fr; gap: 8px; min-height: 0; }
+#filter {
+  margin: 8px; padding: 6px 8px; font: inherit; color: inherit; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 4px;
+}
+#tree { overflow: auto; padding: 0 8px 8px; }
+details > summary { cursor: pointer; padding: 1px 0; list-style: none; user-select: none; }
+details > summary::before { content: "▸ "; color: var(--dim); }
+details[open] > summary::before { content: "▾ "; }
+details details { margin-left: 1.4em; }
+.rows { margin-left: 1.4em; }
+.row {
+  display: flex; gap: .6em; padding: 1px 4px; border-radius: 3px; cursor: pointer;
+  border: 0; background: none; color: inherit; font: inherit; text-align: left; width: 100%;
+}
+.row:hover { background: var(--hover); }
+.row.selected { background: var(--sel); }
+.mark { width: 1ch; flex: none; }
+.m-sel { font-weight: bold; }
+.m-up { color: var(--up); font-weight: bold; }
+.m-down { color: var(--down); font-weight: bold; }
+.m-indirect { color: var(--down); }
+.dim { color: var(--dim); }
+.pane { padding: 8px 12px; }
+h2 { font-size: inherit; margin: 0 0 8px; }
+table { border-collapse: collapse; }
+td { vertical-align: top; padding: 1px 0; overflow-wrap: anywhere; }
+td.field { font-weight: bold; padding-right: 2ch; white-space: nowrap; overflow-wrap: normal; }
+.cascade-header { font-weight: bold; margin: 0 0 4px; }
+.cascade-header + .entries { margin-bottom: 12px; }
+.entry {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 1.5ch; align-items: start;
+  padding: 1px 4px; border-radius: 3px;
+}
+button.entry { border: 0; background: none; color: inherit; font: inherit; text-align: left; width: 100%; }
+.entry.link { cursor: pointer; }
+.entry.link:hover { background: var(--hover); }
+.entry .what { overflow-wrap: anywhere; }
+.entry .route { color: var(--dim); white-space: nowrap; }
+.more { border: 0; background: none; color: var(--dim); font: inherit; cursor: pointer; padding: 1px 4px; text-decoration: underline; }
+#legend { white-space: pre-wrap; }
+footer { padding: 6px 12px; border-top: 1px solid var(--line); color: var(--dim); }
+#error { color: var(--down); font-weight: bold; }
+@media (max-width: 720px) {
+  body { height: auto; }
+  main { grid-template-columns: 1fr; }
+  #left { max-height: 60vh; }
+}
+</style>
+</head>
+<body>
+<header id="tenant">loading…</header>
+<main>
+  <section id="left">
+    <input id="filter" type="search" placeholder="filter by name… ( / )" autocomplete="off" spellcheck="false" aria-label="filter by name">
+    <div id="migration"><span id="mig-count"></span><a id="export" href="api/export" download>Export</a><span id="mig-msg"></span><div id="mig-missing"></div></div>
+    <div id="tree" role="tree"></div>
+  </section>
+  <div id="right">
+    <section class="pane" id="detail"><span class="dim">select a record</span></section>
+    <section class="pane" id="cascades"></section>
+  </div>
+</main>
+<footer><span id="legend"></span> <span id="error"></span></footer>
+<script>
+"use strict";
+// Draws what the server decided (marks, headers, detail rows, grouping); this file only renders and routes clicks.
+// Data is written with textContent and createElement only.
+const MARK_CLASS = {"●": "m-sel", "▲": "m-up", "▼": "m-down", "▽": "m-indirect"};
+const $ = id => document.getElementById(id);
+const state = {sel: null, record: null, rows: new Map(), boxes: new Map(), migration: null, expanded: false, viewSeq: 0, recordSeq: 0, tickSeq: 0};
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function markSpan(glyph) {
+  return el("span", "mark " + (MARK_CLASS[glyph] || ""), glyph || " ");
+}
+
+async function getJSON(path) {
+  const r = await fetch(path, {cache: "no-store"});
+  if (!r.ok) throw new Error(path.split("?")[0] + ": HTTP " + r.status);
+  return r.json();
+}
+
+function showError(e) { $("error").textContent = e ? String(e.message || e) : ""; }
+
+function rowButton(row) {
+  const b = el("button", "row");
+  b.type = "button";
+  b.dataset.key = row.key;
+  b.append(markSpan(""), el("span", "", row.name));
+  if (row.synthetic) b.append(el("span", "dim", "[id synthesised]"));
+  b.addEventListener("click", () => select(row.key));
+  state.rows.set(row.key, b);
+  // The checkbox sits beside the row button, not inside it: ticking never selects the row.
+  const cb = el("input");
+  cb.type = "checkbox";
+  cb.setAttribute("aria-label", "include " + row.name + " in the migration");
+  cb.addEventListener("change", () => tick(row.key, cb.checked));
+  state.boxes.set(row.key, cb);
+  const line = el("div", "rowline");
+  line.append(cb, b);
+  return line;
+}
+
+// Ticked = in the migration set; greyed out = pulled in by another tick, so it cannot be unticked.
+function applyTicks() {
+  const m = state.migration;
+  if (!m) return;
+  const inc = new Map(m.included.map(x => [x.key, x]));
+  for (const [k, cb] of state.boxes) {
+    const x = inc.get(k);
+    cb.checked = !!x;
+    cb.disabled = !!m.blocked || (!!x && x.implied);
+    cb.title = x ? x.why : "";
+  }
+}
+
+function drawMigration() {
+  const m = state.migration;
+  $("mig-count").textContent = "Migration: " + m.selected.length + " ticked · " + m.included.length + " records" +
+    (m.mayBeIncomplete ? " — may be incomplete" : "");
+  $("mig-msg").textContent = m.blocked || m.saveError || "";
+  // A ticked record that is no longer in the data has no tree row: name it here so it can still be unticked.
+  const missing = $("mig-missing");
+  missing.replaceChildren();
+  const selected = new Set(m.selected);
+  for (const x of m.included) {
+    if (!x.missing || !selected.has(x.key)) continue;
+    const line = el("div", "", "not in data: " + x.key);
+    const b = el("button", "", "untick");
+    b.type = "button";
+    b.disabled = !!m.blocked || x.implied;
+    b.addEventListener("click", () => tick(x.key, false));
+    line.append(b);
+    missing.append(line);
+  }
+  applyTicks();
+  if (state.record) drawRecord(); // the detail pane's "In migration" line, from this state: no re-fetch
+}
+
+function migrationWhy(key) {
+  const x = state.migration && state.migration.included.find(i => i.key === key);
+  return x ? x.why : "";
+}
+
+async function loadMigration() {
+  try { state.migration = await getJSON("api/migration"); } catch (e) { showError(e); return; }
+  drawMigration();
+}
+
+async function tick(key, on) {
+  const seq = ++state.tickSeq;
+  let r;
+  try {
+    r = await fetch("api/tick", {method: "POST", headers: {"Content-Type": "application/json"},
+                                 body: JSON.stringify({key: key, ticked: on}), cache: "no-store"});
+  } catch (e) { showError(e); applyTicks(); return; }
+  if (r.status !== 200 && r.status !== 409) { showError(new Error("api/tick: HTTP " + r.status)); applyTicks(); return; }
+  const m = await r.json(); // a refused change (409) still answers with the state, so the boxes snap back
+  if (seq !== state.tickSeq) return; // an older answer must not overwrite a newer one
+  showError(null);
+  state.migration = m;
+  drawMigration();
+}
+
+function group(header, open) {
+  const d = el("details");
+  d.open = open;
+  d.append(el("summary", "", header));
+  return d;
+}
+
+async function loadView() {
+  const seq = ++state.viewSeq;
+  let v;
+  try {
+    v = await getJSON("api/view?filter=" + encodeURIComponent($("filter").value));
+  } catch (e) { showError(e); return; }
+  if (seq !== state.viewSeq) return; // a newer keystroke's answer wins
+  showError(null);
+  $("tenant").textContent = v.tenantLine;
+  $("legend").textContent = v.legend;
+  state.rows = new Map();
+  state.boxes = new Map();
+  const tree = $("tree");
+  tree.replaceChildren();
+  // Collapsed by default; while a filter is typed, open everything so the matches are visible.
+  const open = $("filter").value !== "";
+  for (const g of v.groups) {
+    const d = group(g.header, open);
+    if (g.families) {
+      for (const f of g.families) {
+        const fd = group(f.header, open);
+        for (const m of f.models) {
+          const md = group(m.header, open);
+          const rows = el("div", "rows");
+          for (const r of m.rows) rows.append(rowButton(r));
+          md.append(rows);
+          fd.append(md);
+        }
+        d.append(fd);
+      }
+    } else {
+      const rows = el("div", "rows");
+      for (const r of g.rows) rows.append(rowButton(r));
+      d.append(rows);
+    }
+    tree.append(d);
+  }
+  // A filter can hide the selected record: clear the selection rather than describe a record with no row.
+  applyTicks();
+  if (state.sel && !state.rows.has(state.sel)) clearSelection();
+  else { applyMarks(); if (state.sel) reveal(state.sel); }
+}
+
+function applyMarks() {
+  const marks = state.record ? state.record.marks : {};
+  for (const [k, b] of state.rows) {
+    b.firstChild.replaceWith(markSpan(marks[k] || ""));
+    b.classList.toggle("selected", k === state.sel);
+  }
+}
+
+function clearSelection() {
+  state.sel = null;
+  state.record = null;
+  $("detail").replaceChildren(el("span", "dim", "select a record"));
+  $("cascades").replaceChildren();
+  applyMarks();
+}
+
+async function select(key) {
+  const seq = ++state.recordSeq;
+  let rec;
+  try {
+    rec = await getJSON("api/record?key=" + encodeURIComponent(key));
+  } catch (e) { showError(e); return; }
+  if (seq !== state.recordSeq) return; // the last click wins, not the last answer
+  showError(null);
+  if (key !== state.sel) state.expanded = false;
+  state.sel = key;
+  state.record = rec;
+  drawRecord();
+  applyMarks();
+}
+
+function drawRecord() {
+  const rec = state.record;
+  const detail = $("detail");
+  detail.replaceChildren(el("h2", "", rec.title));
+  const why = migrationWhy(state.sel);
+  if (why) detail.append(el("div", "status dim", "In migration: " + why));
+  const table = el("table");
+  for (const [f, v] of rec.detail) {
+    const tr = el("tr");
+    tr.append(el("td", "field", f), el("td", "", v));
+    table.append(tr);
+  }
+  detail.append(table);
+  const c = $("cascades");
+  c.replaceChildren();
+  drawCascade(c, rec.needs, false);
+  drawCascade(c, rec.usedBy, true);
+}
+
+function drawCascade(parent, cas, collapsible) {
+  const head = el("div", "cascade-header");
+  head.append(markSpan(cas.header[0]), document.createTextNode(cas.header.slice(1)));
+  const list = el("div", "entries");
+  // "needs" is bounded and always shown in full; "used by" can be a whole site's contents: hop 1 until expanded.
+  const shown = collapsible && !state.expanded ? cas.entries.filter(x => x.hop === 1) : cas.entries;
+  for (const x of shown) list.append(entryRow(x));
+  if (collapsible && cas.entries.length > shown.length) {
+    list.append(toggle("… " + (cas.entries.length - shown.length) + " more (expand)"));
+  } else if (collapsible && state.expanded && cas.entries.some(x => x.hop > 1)) {
+    list.append(toggle("show direct only"));
+  }
+  parent.append(head, list);
+}
+
+function toggle(text) {
+  const b = el("button", "more", text);
+  b.type = "button";
+  b.addEventListener("click", () => { state.expanded = !state.expanded; drawRecord(); });
+  return b;
+}
+
+function entryRow(x) {
+  // A linked entry is a button, so Tab reaches it like a tree row.
+  const row = x.dangling ? el("div", "entry") : el("button", "entry link");
+  const lead = el("span");
+  lead.style.paddingLeft = (2 * (x.hop - 1)) + "ch";
+  lead.append(markSpan(x.glyph));
+  const what = el("span", "what");
+  if (x.dangling) {
+    what.append(el("span", "dim", x.key + " (not in snapshot)"));
+  } else {
+    what.append(el("span", "dim", x.type + " "), el("span", "", x.name));
+    if (x.synthetic) what.append(el("span", "dim", " [id synthesised]"));
+    row.type = "button";
+    row.title = "select " + x.name;
+    row.addEventListener("click", () => followEntry(x.key));
+  }
+  // The route is its own column, so a long name cannot wrap into something that looks like another entry.
+  row.append(lead, what, el("span", "route", x.routes.length ? "← " + x.routes.join(", ") : ""));
+  return row;
+}
+
+async function followEntry(key) {
+  if (!state.rows.has(key)) { // hidden by the filter: clear it, or the selection would be cleared at once
+    $("filter").value = "";
+    await loadView();
+  }
+  await select(key);
+  reveal(key);
+}
+
+// Open the groups around a record's row and scroll it into view.
+function reveal(key) {
+  const b = state.rows.get(key);
+  if (!b) return;
+  for (let d = b.parentElement; d; d = d.parentElement) if (d.tagName === "DETAILS") d.open = true;
+  b.scrollIntoView({block: "nearest"});
+}
+
+let filterTimer;
+$("filter").addEventListener("input", () => { clearTimeout(filterTimer); filterTimer = setTimeout(loadView, 120); });
+document.addEventListener("keydown", e => {
+  const inFilter = document.activeElement === $("filter");
+  if (e.key === "/" && !inFilter) { e.preventDefault(); $("filter").focus(); $("filter").select(); }
+  else if (e.key === "Escape" && inFilter) { $("filter").value = ""; $("filter").blur(); loadView(); }
+});
+loadView().then(loadMigration);
+</script>
+</body>
+</html>

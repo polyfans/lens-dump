@@ -1,0 +1,104 @@
+# lens-dump
+
+*[Deutsche Fassung](README.de.md)*
+
+A read-only tool that pulls one Poly Lens tenant's records over GraphQL and shows, in your browser, which records depend on which. It never writes to the tenant: every request goes through one function that refuses anything but a plain `query`.
+
+It is one executable per platform. It fetches the tenant, then serves the page on `127.0.0.1` only, behind a random per-run token in the URL, and opens your default browser on it. The page loads nothing from the network.
+
+## Build
+
+Go 1.27 or later. Nothing else is needed: Windows and macOS binaries cross-compile from Linux.
+
+    ./build.sh      # → dist/lens-dump-windows-amd64.exe, dist/lens-dump-linux-amd64, dist/lens-dump-darwin-arm64
+
+`build.sh` uses `go` from `PATH`, else `~/.local/go/bin/go`, else whatever `GO=` names. `dist/` is gitignored.
+
+## Credentials
+
+There is no configuration file. A live run asks for three values in the console window each time it starts:
+
+    Tenant ID: …
+    Client ID: …
+    Client secret:        (what you type is not shown)
+
+Pasting works (right-click or Ctrl+V in the Windows console). The values are kept in memory only: never written to a file, never shown on the page, never part of an export, and gone when the program closes. Opening a snapshot file asks for nothing. A wrong value fails at the token exchange (`token exchange failed: HTTP 401 …`); start it again. Input piped in (not a console) is read line by line, in the same order.
+
+The token and GraphQL endpoints are built in. The region is read from the tenant itself (`tenant.region.id`) and passed to `deviceSearch`, whose own default is `US-1`: without it an `EU-1` tenant reads 0 devices with no error.
+
+## Run
+
+Double-click `lens-dump-windows-amd64.exe` (or run the binary from a terminal). A console window asks for the credentials, shows the fetch progress, then the page opens in your browser. Close the console window (or press Ctrl+C) to stop it. If it fails, the console shows why and waits for Enter before closing.
+
+The binary is not code-signed, so Windows SmartScreen may warn the first time: **More info → Run anyway**.
+
+    lens-dump                                       # ask for the credentials, fetch, open the page
+    lens-dump --save-snapshot acme.snapshot.json    # fetch, save the raw records, then browse
+    lens-dump --snapshot acme.snapshot.json         # browse a saved snapshot: no credentials, no network
+
+| Flag | Meaning |
+|------|---------|
+| `--snapshot FILE` | load a saved snapshot instead of fetching. The page's top line names the tenant the snapshot came from |
+| `--save-snapshot FILE` | write the raw fetched records as JSON, readable by you only (also works together with `--snapshot`, to copy one) |
+| `--allow-count-mismatch` | see *First run*: continue past a device-count disagreement, marking Devices incomplete |
+| `--no-browser` | do not open a browser, only print the URL (for a remote shell, or if opening fails) |
+| `--migration FILE` | where the migration ticks are kept; see *Marking records for a migration* |
+| `FILE` (no flag) | the same as `--snapshot FILE`: on Windows, drop a snapshot file on the exe to open it |
+
+The URL is always printed. It is only reachable from your own machine, and only with the token in it.
+
+On the page: click a record (in the tree or in either list on the right) to select it. That marks the records it **needs** (`▲`) and the records that **need it** (`▼` direct, `▽` indirect) in the tree. "used by" shows the direct records with an "… N more (expand)" link for the rest. `/` jumps to the name filter, Esc clears it. To re-fetch, close and start it again.
+
+## Marking records for a migration
+
+Every record in the tree has a checkbox. Tick the records you want to take along in a later migration. What a ticked
+record depends on is ticked too, greyed out, and cannot be unticked while that tick stands:
+
+- everything it **needs**, all the way down: a device brings its site, room, tags, device groups, its user (and the
+  user's groups) and the device it sits in;
+- every **policy that applies** to it or to any of those: the device's own policies, its model and family policies,
+  the policies on its site and on its device groups. A device is expected to behave the same after a migration.
+
+A policy brings nothing itself: ticking a policy gives just that policy, and a family policy pulled in by one Studio
+X52 does not pull in every other X52. What merely *uses* a record does not come along: ticking a site does not tick
+its rooms or devices. Policies can never be proven complete (see *First run*), so the count above the tree says
+"may be incomplete" whenever the list holds a device, site or device group. Hover a greyed box, or select the record,
+to see why it is in ("needed by …", "applies to …").
+
+**Where the ticks are kept** (saved on every click, read at start):
+
+1. `--migration FILE` if given;
+2. else, when a snapshot file was opened, **that file itself** (a `migration` section is added to it);
+3. else `migration.json` beside the exe.
+
+A ticks file that belongs to another tenant is neither loaded nor overwritten: the page says so and the checkboxes
+are disabled. A ticks file that cannot be read stops the start instead of being replaced. A ticked record that is no
+longer in the data stays in the list, marked missing.
+
+**Sharing:** **Export** (above the tree) downloads the current data plus the ticks as one file,
+`<tenant>-<date>.snapshot.json`. Send it to someone; they drop it on their exe (no credentials, no network) and see
+the same ticks. Their changes are saved back into that file, so they can send it back. The file holds the tenant's
+whole inventory, so only send it where the inventory may go. A snapshot with nothing ticked has no `migration`
+section, the same format older snapshots have.
+
+## Proxy
+
+The tool uses the proxy from `HTTPS_PROXY` / `HTTP_PROXY` (and `NO_PROXY`) if set. If not, on Windows it uses the proxy from the Windows internet settings (`ProxyEnable`, `ProxyServer`, `ProxyOverride`). Automatic configuration scripts (PAC files, "Use setup script") are **not** supported: on such a network, set `HTTPS_PROXY=http://proxy:port` before starting it. If the first connection fails, the error says which proxy it went through, or "(no proxy found)".
+
+## First run
+
+Read this before the first live run; each point is a way a first run fails or, worse, looks like it worked.
+
+- **Device-count check.** After fetching, `tenant.deviceCount` is compared with `deviceSearch`'s `totalCount`; a disagreement aborts and names both numbers. A `null` `totalCount` triggers the same abort (shown as `None`), and the message is then misleading: the server simply did not report a total. `--allow-count-mismatch` continues anyway and marks Devices incomplete (`?`) everywhere, but only use it once you have ruled out credentials that do not cover the whole tenant.
+- **If the first run aborts with `fetch failed: devices: deviceSearch returned an error field (empty string)`**, the server is populating `deviceSearch.error` on success. Any non-null `error` is deliberately treated as a failed page, because a partial page cannot be told from a complete one. If this is what the server does, relax `devicePages` in `fetch.go` to abort only on a non-empty value.
+- **Policies are assumed, not proven.** `getPolicies` refuses `tenantId` alone and answers one `policyScope` per call, so it is called once for each of the nine `PolicyDeploymentScope` values (`PolicyScopes` in `fetch.go`, as of 2026-12-03; a scope added server-side would go unfetched). No call offers paging, so Policies are always shown as `?`. A "used by" result is labelled "may be incomplete" when it contains a record of an incomplete type, or when the selected record or any record it reached is of a type an incomplete type could point at: with Policies unproven, that is any Device or Site, so a Room whose devices have no policy is still labelled (an unreturned policy could target one of them). A result no incomplete type can reach, such as an empty Room or Tag, or a Policy, carries no label.
+- **Model- and family-scoped policies are linked by name, not id.** They carry no `deviceId`/`siteId`. A `DEVICE_MODEL` policy links every device whose `hardwareModel` equals its `deviceModel` ("Edge E450"); a `FAMILY_MODEL` policy links every device whose `model.hardwareFamily.policyFamilyId` equals its `policyFamilyId` ("Android Video Platform Group" covers Studio X32 and X52). Exact match only, and only under that scope: a `DEVICE` policy also carries its device's model and must not fan out. The family's display name (`hardwareFamily`, "Studio X Family Small") is a different taxonomy and does not match, and `deviceModelUuid` matched no `model.id` (checked live 2026-12-03). A policy for a model no device has, such as G7500, links nothing. `FAMILY_SITE`, `FAMILY_GROUP` and `GROUP` policies are not matched by family or group (none existed on the tenant checked); a `FAMILY_SITE` policy still links its site through `siteId`.
+- **Device groups, users and user groups.** A device links to its device groups (`Device.groupMembership`) and its user (`Device.user`); a `GROUP`/`FAMILY_GROUP` policy links its device group (`Policy.groupId`); a user links to its user groups (`User.groups`). Device groups are paged and proven complete. Users are shown as `?` unless `tenant.users` returns exactly `tenant.memberCount` users: on the tenant checked (2026-12-03) it returned 2 of 4, and the fetch carries on rather than aborting. User groups come from `userGroupsForTenant`, which offers no paging, so like Policies they are always `?`. A user group's own `policies` are not fetched.
+- **`--save-snapshot` writes the tenant's whole inventory.** The file is created readable by you only (on Windows, by the folder's permissions); name it `*.snapshot.json` (already gitignored) anyway.
+
+A snapshot is raw API data with no derived state, so looking at the data again costs no API budget. A snapshot saved before device groups, users and user groups were added is refused (`not a lens-dump snapshot: missing key 'device_groups'`); fetch a new one.
+
+## Tests
+
+    go test ./...
+

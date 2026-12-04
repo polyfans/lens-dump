@@ -1,0 +1,106 @@
+# lens-dump
+
+*[English version](README.md)*
+
+Ein Werkzeug, das die Datensätze eines Poly-Lens-Tenants über GraphQL nur liest und im Browser zeigt, welche Datensätze voneinander abhängen. Es schreibt nie in den Tenant: Jede Anfrage läuft durch eine einzige Funktion, die alles außer einer reinen `query` ablehnt.
+
+Es ist eine einzige ausführbare Datei pro Plattform. Sie lädt den Tenant, stellt die Seite dann nur auf `127.0.0.1` bereit, hinter einem zufälligen Token in der URL, der bei jedem Start neu erzeugt wird, und öffnet sie im Standardbrowser. Die Seite lädt nichts aus dem Netz.
+
+## Bauen
+
+Go 1.27 oder neuer. Mehr braucht es nicht: Die Windows- und macOS-Programme werden unter Linux mitgebaut (Cross-Compiling).
+
+    ./build.sh      # → dist/lens-dump-windows-amd64.exe, dist/lens-dump-linux-amd64, dist/lens-dump-darwin-arm64
+
+`build.sh` nimmt `go` aus dem `PATH`, sonst `~/.local/go/bin/go`, sonst das, was in `GO=` steht. `dist/` ist in `.gitignore` eingetragen.
+
+## Zugangsdaten
+
+Es gibt keine Konfigurationsdatei. Ein Live-Lauf fragt bei jedem Start im Konsolenfenster nach drei Werten:
+
+    Tenant ID: …
+    Client ID: …
+    Client secret:        (die Eingabe wird nicht angezeigt)
+
+Einfügen funktioniert (Rechtsklick oder Strg+V in der Windows-Konsole). Die Werte liegen nur im Arbeitsspeicher: Sie werden nie in eine Datei geschrieben, nie auf der Seite angezeigt, sind nie Teil eines Exports und sind weg, sobald das Programm endet. Wer eine Snapshot-Datei öffnet, wird nach nichts gefragt. Ein falscher Wert scheitert beim Token-Austausch (`token exchange failed: HTTP 401 …`); dann einfach neu starten. Eingaben, die per Pipe statt über eine Konsole kommen, werden Zeile für Zeile in derselben Reihenfolge gelesen.
+
+Token- und GraphQL-Adresse sind fest eingebaut. Die Region liest das Programm aus dem Tenant selbst (`tenant.region.id`) und gibt sie an `deviceSearch` weiter, dessen eigener Standard `US-1` ist: Ohne sie liest ein `EU-1`-Tenant 0 Geräte, ohne Fehlermeldung.
+
+## Starten
+
+`lens-dump-windows-amd64.exe` doppelklicken (oder das Programm im Terminal starten). Ein Konsolenfenster fragt nach den Zugangsdaten und zeigt den Ladefortschritt, dann öffnet sich die Seite im Browser. Zum Beenden das Konsolenfenster schließen (oder Strg+C drücken). Schlägt etwas fehl, zeigt die Konsole den Grund und wartet vor dem Schließen auf Enter.
+
+Das Programm ist nicht signiert, daher kann Windows SmartScreen beim ersten Mal warnen: **Weitere Informationen → Trotzdem ausführen**.
+
+    lens-dump                                       # nach Zugangsdaten fragen, laden, Seite öffnen
+    lens-dump --save-snapshot acme.snapshot.json    # laden, Rohdaten speichern, dann ansehen
+    lens-dump --snapshot acme.snapshot.json         # gespeicherten Snapshot ansehen: keine Zugangsdaten, kein Netz
+
+| Option | Bedeutung |
+|--------|-----------|
+| `--snapshot DATEI` | einen gespeicherten Snapshot laden statt neu zu laden. Die oberste Zeile der Seite nennt den Tenant, aus dem der Snapshot stammt |
+| `--save-snapshot DATEI` | die geladenen Rohdaten als JSON schreiben, nur für dich lesbar (geht auch zusammen mit `--snapshot`, um einen zu kopieren) |
+| `--allow-count-mismatch` | siehe *Erster Lauf*: bei abweichender Geräteanzahl weitermachen und Geräte als unvollständig markieren |
+| `--no-browser` | keinen Browser öffnen, nur die URL ausgeben (für eine Remote-Shell oder wenn das Öffnen nicht klappt) |
+| `--migration DATEI` | wo die Migrationshaken gespeichert werden; siehe *Datensätze für eine Migration markieren* |
+| `DATEI` (ohne Option) | dasselbe wie `--snapshot DATEI`: unter Windows eine Snapshot-Datei auf die exe ziehen, um sie zu öffnen |
+
+Die URL wird immer ausgegeben. Sie ist nur vom eigenen Rechner aus erreichbar und nur mit dem Token darin.
+
+Auf der Seite: Einen Datensatz anklicken (im Baum oder in einer der beiden Listen rechts), um ihn auszuwählen. Dann sind im Baum die Datensätze markiert, die er **braucht** (`▲`), und die, die **ihn brauchen** (`▼` direkt, `▽` indirekt). "used by" zeigt die direkten Datensätze, für den Rest gibt es den Link "… N more (expand)". `/` springt in den Namensfilter, Esc leert ihn. Für neue Daten das Programm schließen und neu starten.
+
+## Datensätze für eine Migration markieren
+
+Jeder Datensatz im Baum hat ein Kästchen. Hake die Datensätze ab, die bei einer späteren Migration mitsollen. Alles,
+wovon ein abgehakter Datensatz abhängt, wird ebenfalls abgehakt, ausgegraut, und lässt sich nicht abwählen, solange
+dieser Haken gesetzt ist:
+
+- alles, was er **braucht**, bis ganz nach unten: Ein Gerät bringt seinen Standort, Raum, seine Tags, Gerätegruppen,
+  seinen Benutzer (und dessen Gruppen) und das Gerät mit, in dem es steckt;
+- jede **Policy, die gilt** für ihn oder für einen dieser Datensätze: die eigenen Policies des Geräts, seine Modell- und
+  Familien-Policies, die Policies seines Standorts und seiner Gerätegruppen. Ein Gerät soll sich nach einer Migration
+  genauso verhalten wie vorher.
+
+Eine Policy bringt selbst nichts mit: Wer eine Policy abhakt, bekommt nur diese Policy, und eine Familien-Policy, die
+über eine Studio X52 hereinkommt, zieht nicht jede andere X52 mit. Was einen Datensatz nur *benutzt*, kommt nicht mit:
+Wer einen Standort abhakt, hakt damit nicht dessen Räume oder Geräte ab. Policies lassen sich nie als vollständig
+nachweisen (siehe *Erster Lauf*), daher steht über dem Baum "may be incomplete", sobald die Liste ein Gerät, einen
+Standort oder eine Gerätegruppe enthält. Mit der Maus über einem ausgegrauten Kästchen, oder nach Auswahl des
+Datensatzes, steht, warum er dabei ist ("needed by …", "applies to …").
+
+**Wo die Haken gespeichert werden** (bei jedem Klick gespeichert, beim Start gelesen):
+
+1. `--migration DATEI`, falls angegeben;
+2. sonst, wenn eine Snapshot-Datei geöffnet wurde, **genau diese Datei** (sie bekommt einen Abschnitt `migration`);
+3. sonst `migration.json` neben der exe.
+
+Eine Hakendatei, die zu einem anderen Tenant gehört, wird weder geladen noch überschrieben: Die Seite sagt das, und die
+Kästchen sind gesperrt. Eine Hakendatei, die sich nicht lesen lässt, verhindert den Start, statt ersetzt zu werden. Ein
+abgehakter Datensatz, der nicht mehr in den Daten ist, bleibt in der Liste und wird als fehlend gekennzeichnet.
+
+**Weitergeben:** **Export** (über dem Baum) lädt die aktuellen Daten samt Haken als eine Datei herunter,
+`<tenant>-<datum>.snapshot.json`. Schick sie jemandem; diese Person zieht sie auf ihre exe (keine Zugangsdaten, kein
+Netz) und sieht dieselben Haken. Ihre Änderungen werden in diese Datei zurückgespeichert, sie kann sie also
+zurückschicken. Die Datei enthält das gesamte Inventar des Tenants, also nur dorthin schicken, wo das Inventar hin darf.
+Ein Snapshot ohne Haken hat keinen Abschnitt `migration`, dasselbe Format wie ältere Snapshots.
+
+## Proxy
+
+Das Programm nutzt den Proxy aus `HTTPS_PROXY` / `HTTP_PROXY` (und `NO_PROXY`), falls gesetzt. Sonst nutzt es unter Windows den Proxy aus den Windows-Interneteinstellungen (`ProxyEnable`, `ProxyServer`, `ProxyOverride`). Automatische Konfigurationsskripte (PAC-Dateien, "Setupskript verwenden") werden **nicht** unterstützt: In so einem Netz vor dem Start `HTTPS_PROXY=http://proxy:port` setzen. Scheitert die erste Verbindung, nennt die Fehlermeldung den benutzten Proxy, oder "(no proxy found)".
+
+## Erster Lauf
+
+Vor dem ersten Live-Lauf lesen; jeder Punkt ist eine Art, wie ein erster Lauf scheitert oder, schlimmer, so aussieht, als hätte er funktioniert.
+
+- **Prüfung der Geräteanzahl.** Nach dem Laden wird `tenant.deviceCount` mit `totalCount` von `deviceSearch` verglichen; bei Abweichung bricht das Programm ab und nennt beide Zahlen. Ein `null` als `totalCount` führt zum selben Abbruch (angezeigt als `None`), und die Meldung ist dann irreführend: Der Server hat einfach keine Gesamtzahl geliefert. `--allow-count-mismatch` macht trotzdem weiter und markiert Geräte überall als unvollständig (`?`), aber erst nutzen, wenn ausgeschlossen ist, dass die Zugangsdaten nicht den ganzen Tenant abdecken.
+- **Bricht der erste Lauf mit `fetch failed: devices: deviceSearch returned an error field (empty string)` ab**, füllt der Server `deviceSearch.error` auch bei Erfolg. Jeder `error`-Wert ungleich null gilt absichtlich als fehlgeschlagene Seite, weil sich eine unvollständige Seite nicht von einer vollständigen unterscheiden lässt. Macht der Server das so, `devicePages` in `fetch.go` so lockern, dass nur ein nicht leerer Wert abbricht.
+- **Policies sind angenommen, nicht nachgewiesen.** `getPolicies` lehnt `tenantId` allein ab und beantwortet pro Aufruf genau einen `policyScope`, daher wird es für jeden der neun `PolicyDeploymentScope`-Werte einmal aufgerufen (`PolicyScopes` in `fetch.go`, Stand 2026-12-03; ein serverseitig neu hinzugekommener Scope würde nicht geladen). Kein Aufruf bietet Seitenweises Laden, daher werden Policies immer als `?` angezeigt. Ein "used by"-Ergebnis trägt den Hinweis "may be incomplete", wenn es einen Datensatz eines unvollständigen Typs enthält, oder wenn der ausgewählte Datensatz oder ein erreichter Datensatz von einem Typ ist, auf den ein unvollständiger Typ zeigen könnte: Solange Policies unbewiesen sind, ist das jedes Gerät und jeder Standort, also trägt auch ein Raum, dessen Geräte keine Policy haben, den Hinweis (eine nicht gelieferte Policy könnte eines davon betreffen). Ein Ergebnis, das kein unvollständiger Typ erreichen kann, etwa ein leerer Raum, ein Tag oder eine Policy, trägt keinen Hinweis.
+- **Modell- und Familien-Policies werden über Namen verknüpft, nicht über IDs.** Sie haben keine `deviceId`/`siteId`. Eine `DEVICE_MODEL`-Policy verknüpft jedes Gerät, dessen `hardwareModel` ihrem `deviceModel` entspricht ("Edge E450"); eine `FAMILY_MODEL`-Policy verknüpft jedes Gerät, dessen `model.hardwareFamily.policyFamilyId` ihrer `policyFamilyId` entspricht ("Android Video Platform Group" umfasst Studio X32 und X52). Nur bei exakter Übereinstimmung und nur unter diesem Scope: Eine `DEVICE`-Policy trägt ebenfalls das Modell ihres Geräts und darf nicht auf alle Geräte dieses Modells ausstrahlen. Der Anzeigename der Familie (`hardwareFamily`, "Studio X Family Small") ist eine andere Einteilung und passt nicht, und `deviceModelUuid` passte zu keiner `model.id` (live geprüft am 2026-12-03). Eine Policy für ein Modell, das kein Gerät hat, etwa G7500, verknüpft nichts. `FAMILY_SITE`-, `FAMILY_GROUP`- und `GROUP`-Policies werden nicht über Familie oder Gruppe zugeordnet (auf dem geprüften Tenant gab es keine); eine `FAMILY_SITE`-Policy verknüpft ihren Standort trotzdem über `siteId`.
+- **Gerätegruppen, Benutzer und Benutzergruppen.** Ein Gerät verweist auf seine Gerätegruppen (`Device.groupMembership`) und seinen Benutzer (`Device.user`); eine `GROUP`/`FAMILY_GROUP`-Policy verweist auf ihre Gerätegruppe (`Policy.groupId`); ein Benutzer verweist auf seine Benutzergruppen (`User.groups`). Gerätegruppen werden seitenweise geladen und sind nachweislich vollständig. Benutzer erscheinen als `?`, außer `tenant.users` liefert genau `tenant.memberCount` Benutzer: Auf dem geprüften Tenant (2026-12-03) kamen 2 von 4, und das Laden läuft weiter, statt abzubrechen. Benutzergruppen kommen aus `userGroupsForTenant`, das kein seitenweises Laden bietet, daher sind sie wie Policies immer `?`. Die eigenen `policies` einer Benutzergruppe werden nicht geladen.
+- **`--save-snapshot` schreibt das gesamte Inventar des Tenants.** Die Datei wird nur für dich lesbar angelegt (unter Windows gelten die Rechte des Ordners); trotzdem `*.snapshot.json` nennen (schon in `.gitignore` eingetragen).
+
+Ein Snapshot enthält rohe API-Daten ohne abgeleitete Werte, daher kostet erneutes Ansehen kein API-Kontingent. Ein Snapshot, der gespeichert wurde, bevor Gerätegruppen, Benutzer und Benutzergruppen dazukamen, wird abgelehnt (`not a lens-dump snapshot: missing key 'device_groups'`); dann neu laden.
+
+## Tests
+
+    go test ./...

@@ -1,0 +1,353 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func whys(set []Included) map[string]string {
+	out := map[string]string{}
+	for _, x := range set {
+		out[x.Key] = x.Why
+	}
+	return out
+}
+
+func TestADeviceBringsWhatItNeedsAndThePoliciesOnIt(t *testing.T) {
+	eq(t, whys(fixtureGraph(t).MigrationSet([]string{"Device:dev-1"})), map[string]string{
+		"Device:dev-1":        "selected",
+		"Site:site-a":         "needed by Device-42",
+		"Room:room-1":         "needed by Device-42",
+		"Tag:tag-mtr":         "needed by Device-42",
+		"Tag:tag-fin":         "needed by Device-42",
+		"DeviceGroup:group-1": "needed by Device-42",
+		"User:user-1":         "needed by Device-42",
+		"UserGroup:ugrp-1":    "needed by Ada",
+		"Policy:pol-1":        "applies to Device-42",
+		"Policy:pol-site":     "applies to Berlin HQ",
+		"Policy:pol-group":    "applies to Meeting rooms",
+	})
+}
+
+func TestAPolicyComesAlone(t *testing.T) {
+	eq(t, fixtureGraph(t).MigrationSet([]string{"Policy:pol-1"}), []Included{{"Policy:pol-1", "Policy", "pol-1", "pol-1", "selected", false, false}})
+}
+
+func TestASiteDoesNotBringWhatUsesIt(t *testing.T) {
+	eq(t, whys(fixtureGraph(t).MigrationSet([]string{"Site:site-a"})), map[string]string{
+		"Site:site-a": "selected", "Tag:tag-mtr": "needed by Berlin HQ", "Policy:pol-site": "applies to Berlin HQ"})
+}
+
+func TestAFamilyPolicyDoesNotFanOut(t *testing.T) {
+	g := policyGraph(t, `[{"policyId": "pf", "name": "pf", "policyDeploymentScope": "FAMILY_MODEL", "policyFamilyId": "BT Adapter Group"}]`,
+		`[{"id": "dev-2", "name": "dev-2", "model": {"hardwareFamily": {"policyFamilyId": "BT Adapter Group"}}}]`)
+	w := whys(g.MigrationSet([]string{"Device:dev-1"}))
+	eq(t, w["Policy:pf"], "applies to Device-42")
+	if _, ok := w["Device:dev-2"]; ok {
+		t.Fatal("the family policy pulled in another device")
+	}
+}
+
+func TestMissingKeysStayAndAreMarked(t *testing.T) {
+	set := fixtureGraph(t).MigrationSet([]string{"Device:gone", "Device:dev-dangling"})
+	eq(t, set[0], Included{"Device:gone", "Device", "gone", "Device:gone", "selected", true, false})
+	for _, x := range set {
+		if x.Key == "Site:site-missing" {
+			eq(t, x, Included{"Site:site-missing", "Site", "site-missing", "Site:site-missing", "needed by dev-dangling", true, true})
+			return
+		}
+	}
+	t.Fatal("dangling need not listed")
+}
+
+func TestSelectedFirstThenReachOrderAndNoDuplicates(t *testing.T) {
+	set := fixtureGraph(t).MigrationSet([]string{"Tag:tag-mtr", "Device:dev-1", "Device:dev-1"})
+	eq(t, []any{set[0].Key, set[0].Why, set[0].Implied}, []any{"Tag:tag-mtr", "selected", true})
+	eq(t, []any{set[1].Key, set[1].Why, set[1].Implied}, []any{"Device:dev-1", "selected", false})
+	seen := map[string]bool{}
+	for _, x := range set {
+		if seen[x.Key] {
+			t.Fatal("twice:", x.Key)
+		}
+		seen[x.Key] = true
+	}
+}
+
+func TestMayBeIncomplete(t *testing.T) {
+	g := fixtureGraph(t)
+	eq(t, g.MigrationMayBeIncomplete(g.MigrationSet([]string{"Device:dev-1"})), true)
+	eq(t, g.MigrationMayBeIncomplete(g.MigrationSet([]string{"Tag:tag-mtr"})), false)
+	eq(t, g.MigrationMayBeIncomplete(g.MigrationSet([]string{"Policy:pol-1"})), false)
+	s := loadFixture(t)
+	all := map[string]any{}
+	for _, st := range Stages {
+		all[st] = true
+	}
+	setComplete(s, all)
+	g2 := mustGraph(t, s)
+	eq(t, g2.MigrationMayBeIncomplete(g2.MigrationSet([]string{"Device:dev-1"})), false)
+}
+
+// dev-x and dev-y contain each other. Ticking one must not lock its own box, and ticking both must leave a way out.
+func TestACycleNeverLocksATick(t *testing.T) {
+	g := fixtureGraph(t)
+	implied := func(set []Included, k string) bool {
+		for _, x := range set {
+			if x.Key == k {
+				return x.Implied
+			}
+		}
+		t.Fatal("not in set:", k)
+		return false
+	}
+	one := g.MigrationSet([]string{"Device:dev-x"})
+	eq(t, []bool{implied(one, "Device:dev-x"), implied(one, "Device:dev-y")}, []bool{false, true})
+	both := g.MigrationSet([]string{"Device:dev-x", "Device:dev-y"})
+	eq(t, []bool{implied(both, "Device:dev-x"), implied(both, "Device:dev-y")}, []bool{false, false})
+}
+
+func fixtureCopy(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "copy.snapshot.json")
+	os.WriteFile(p, readFixture(t), 0o600)
+	return p
+}
+
+func openTicks(t *testing.T, snapPath, ticksPath string, inSnapshot bool) (*Ticks, *Graph) {
+	t.Helper()
+	data, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadSnapshot(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := mustGraph(t, s)
+	tk, err := OpenTicks(g, s, ticksPath, inSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tk, g
+}
+
+func savedSelected(t *testing.T, path string) []string {
+	t.Helper()
+	b, _ := os.ReadFile(path)
+	v, err := Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, ok := v.(Obj); ok {
+		if m, ok := o.Get("migration"); ok {
+			v = m
+		}
+	}
+	_, sel, err := ParseTicks(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sel
+}
+
+func TestASnapshotRoundTripsItsMigrationSection(t *testing.T) {
+	s := loadFixture(t)
+	s.Migration = fixtureGraph(t).TicksDocument([]string{"Device:dev-1"})
+	b := s.JSON()
+	back, err := LoadSnapshot(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, string(EncodePython(back.Migration)), string(EncodePython(s.Migration)))
+	top, _ := Decode(b)
+	eq(t, top.(Obj)[len(top.(Obj))-1].Key, "migration")
+	if _, err := LoadSnapshot([]byte(`{"tenant":{},"sites":[],"rooms":[],"tags":[],"devices":[],"policies":[],"device_groups":[],"users":[],"user_groups":[],"complete":{},"migration":[]}`)); err == nil ||
+		!strings.Contains(err.Error(), "'migration' is not an object") {
+		t.Fatal(err)
+	}
+}
+
+func TestTicksDocumentShape(t *testing.T) {
+	d := fixtureGraph(t).TicksDocument([]string{"Device:dev-1"})
+	var keys []string
+	for _, f := range d {
+		keys = append(keys, f.Key)
+	}
+	eq(t, keys, []string{"tenant", "selected", "included", "mayBeIncomplete"})
+	eq(t, string(EncodePython(d[0].Val)), string(EncodePython(Obj{{"id", "tenant-1"}, {"name", "Fixture Tenant"}})))
+	first := d[2].Val.([]any)[0].(Obj)
+	eq(t, string(EncodePython(first)), string(EncodePython(Obj{{"key", "Device:dev-1"}, {"type", "Device"}, {"id", "dev-1"},
+		{"name", "Device-42"}, {"why", "selected"}, {"missing", false}, {"implied", false}})))
+	eq(t, d[3].Val, true)
+}
+
+func TestASnapshotWithoutTicksStaysByteIdentical(t *testing.T) {
+	tk, _ := openTicks(t, fixturePath, filepath.Join(t.TempDir(), "m.json"), false)
+	eq(t, string(tk.Export()), strings.TrimSuffix(string(readFixture(t)), "\n"))
+}
+
+func TestParseTicksRejectsWrongShapes(t *testing.T) {
+	for _, js := range []string{`[]`, `{}`, `{"tenant":{"id":1},"selected":[]}`, `{"tenant":{"id":"t"},"selected":[1]}`, `{"tenant":{"id":"t"}}`} {
+		v, _ := Decode([]byte(js))
+		if _, _, err := ParseTicks(v); err == nil || !strings.Contains(err.Error(), "not a lens-dump ticks file") {
+			t.Errorf("%s: %v", js, err)
+		}
+	}
+}
+
+func TestTicksSaveToMigrationJSONAndLoadBack(t *testing.T) {
+	m := filepath.Join(t.TempDir(), "migration.json")
+	tk, _ := openTicks(t, fixturePath, m, false)
+	if err := tk.Set("Device:dev-1", true); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(m)
+	if runtime.GOOS != "windows" {
+		eq(t, st.Mode().Perm(), os.FileMode(0o600))
+	}
+	eq(t, savedSelected(t, m), []string{"Device:dev-1"})
+	again, _ := openTicks(t, fixturePath, m, false)
+	s := again.State()
+	eq(t, s.Selected, []string{"Device:dev-1"})
+	eq(t, s.Included[0].Why, "selected")
+	eq(t, s.Path, m)
+	eq(t, s.MayBeIncomplete, true)
+}
+
+func TestTicksSaveIntoTheOpenedSnapshot(t *testing.T) {
+	p := fixtureCopy(t)
+	tk, _ := openTicks(t, p, p, true)
+	tk.Set("Device:dev-1", true)
+	eq(t, savedSelected(t, p), []string{"Device:dev-1"})
+	again, _ := openTicks(t, p, p, true)
+	eq(t, again.State().Selected, []string{"Device:dev-1"})
+	again.Set("Device:dev-1", false)
+	b, _ := os.ReadFile(p)
+	eq(t, string(b), strings.TrimSuffix(string(readFixture(t)), "\n"))
+}
+
+func TestAnImpliedTickCannotBeUnticked(t *testing.T) {
+	tk, _ := openTicks(t, fixturePath, filepath.Join(t.TempDir(), "m.json"), false)
+	tk.Set("Device:dev-1", true)
+	if err := tk.Set("Site:site-a", false); err == nil {
+		t.Fatal("unticking an implied record was accepted")
+	}
+	if _, ok := whys(tk.State().Included)["Site:site-a"]; !ok {
+		t.Fatal("site-a left the set")
+	}
+	if err := tk.Set("Device:nope", true); err == nil {
+		t.Fatal("an unknown key was ticked")
+	}
+}
+
+func TestATicksFileOfAnotherTenantIsNeitherLoadedNorOverwritten(t *testing.T) {
+	m := filepath.Join(t.TempDir(), "migration.json")
+	orig := `{"tenant": {"id": "other", "name": "O"}, "selected": ["Device:dev-1"]}`
+	os.WriteFile(m, []byte(orig), 0o600)
+	tk, _ := openTicks(t, fixturePath, m, false)
+	s := tk.State()
+	if !strings.Contains(s.Blocked, "other") || !strings.Contains(s.Blocked, "tenant-1") || len(s.Selected) != 0 {
+		t.Fatalf("%+v", s)
+	}
+	if err := tk.Set("Tag:tag-fin", true); err == nil {
+		t.Fatal("ticked into another tenant's file")
+	}
+	b, _ := os.ReadFile(m)
+	eq(t, string(b), orig)
+}
+
+func TestAnInvalidTicksFileIsAnErrorAndUntouched(t *testing.T) {
+	m := filepath.Join(t.TempDir(), "migration.json")
+	os.WriteFile(m, []byte("not json"), 0o600)
+	s := loadFixture(t)
+	if _, err := OpenTicks(mustGraph(t, s), s, m, false); err == nil || !strings.Contains(err.Error(), "not a lens-dump ticks file") {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(m)
+	eq(t, string(b), "not json")
+}
+
+func TestAFailedSaveKeepsTheFileAndTheTick(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs mode bits and a non-root user")
+	}
+	dir := t.TempDir()
+	m := filepath.Join(dir, "migration.json")
+	tk, _ := openTicks(t, fixturePath, m, false)
+	tk.Set("Tag:tag-fin", true)
+	before, _ := os.ReadFile(m)
+	os.Chmod(dir, 0o500)
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	if err := tk.Set("Device:dev-1", true); err == nil {
+		t.Fatal("save into a read-only folder reported success")
+	}
+	s := tk.State()
+	if s.SaveError == "" || len(s.Selected) != 2 {
+		t.Fatalf("%+v", s)
+	}
+	after, _ := os.ReadFile(m)
+	eq(t, string(after), string(before))
+	entries, _ := os.ReadDir(dir)
+	eq(t, len(entries), 1)
+	os.Chmod(dir, 0o700)
+	if err := tk.Set("Device:dev-1", false); err != nil || tk.State().SaveError != "" {
+		t.Fatal("a later good save did not clear the error", err)
+	}
+}
+
+func TestSavingKeepsSelectedKeysNotInTheData(t *testing.T) {
+	m := filepath.Join(t.TempDir(), "migration.json")
+	os.WriteFile(m, []byte(`{"tenant": {"id": "tenant-1"}, "selected": ["Device:gone"]}`), 0o600)
+	tk, _ := openTicks(t, fixturePath, m, false)
+	if err := tk.Set("Tag:tag-fin", true); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, savedSelected(t, m), []string{"Device:gone", "Tag:tag-fin"})
+	if err := tk.Set("Device:gone", false); err != nil { // a missing key can still be unticked
+		t.Fatal(err)
+	}
+	eq(t, savedSelected(t, m), []string{"Tag:tag-fin"})
+}
+
+// Two windows on the same file, or a file refreshed by another run: never overwrite what this process did not see.
+func TestASaveNeverOverwritesAFileChangedOnDisk(t *testing.T) {
+	p := fixtureCopy(t)
+	a, _ := openTicks(t, p, p, true)
+	b, _ := openTicks(t, p, p, true)
+	if err := a.Set("Device:dev-1", true); err != nil {
+		t.Fatal(err)
+	}
+	err := b.Set("Policy:pol-1", true)
+	if err == nil || !strings.Contains(b.State().SaveError, "changed on disk since it was opened") {
+		t.Fatal(err, b.State().SaveError)
+	}
+	eq(t, savedSelected(t, p), []string{"Device:dev-1"})
+	if err := a.Set("Tag:tag-fin", true); err != nil { // the process that wrote it last carries on
+		t.Fatal(err)
+	}
+	m := filepath.Join(t.TempDir(), "migration.json")
+	c, _ := openTicks(t, fixturePath, m, false)
+	os.WriteFile(m, []byte(`{"tenant": {"id": "tenant-1"}, "selected": []}`), 0o600) // appeared after start
+	if err := c.Set("Device:dev-1", true); err == nil {
+		t.Fatal("overwrote a ticks file that appeared after start")
+	}
+}
+
+func TestAReadOnlyFileIsNotReplaced(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs mode bits and a non-root user")
+	}
+	p := fixtureCopy(t)
+	os.Chmod(p, 0o444)
+	tk, _ := openTicks(t, p, p, true)
+	if err := tk.Set("Device:dev-1", true); err == nil || !strings.Contains(tk.State().SaveError, "read-only") {
+		t.Fatal(err, tk.State().SaveError)
+	}
+	st, _ := os.Stat(p)
+	eq(t, st.Mode().Perm(), os.FileMode(0o444))
+	b, _ := os.ReadFile(p)
+	eq(t, string(b), string(readFixture(t)))
+}

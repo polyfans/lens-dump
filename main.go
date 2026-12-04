@@ -1,0 +1,184 @@
+// lens-dump: load or fetch one Poly Lens tenant's records and serve the read-only dependency browser locally.
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+)
+
+func main() {
+	code := run(os.Args[1:], os.Stdout, os.Stderr)
+	if code != 0 && runtime.GOOS == "windows" {
+		// A double-clicked exe's console closes on exit: keep the error readable.
+		fmt.Println("Press Enter to close this window.")
+		bufio.NewReader(os.Stdin).ReadString('\n')
+	}
+	os.Exit(code)
+}
+
+// defaultMigrationPath is migration.json beside the executable, where a live run keeps its ticks.
+func defaultMigrationPath(exe string, err error) string {
+	if err != nil {
+		return "migration.json"
+	}
+	return filepath.Join(filepath.Dir(exe), "migration.json")
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("lens-dump", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	snapshot := fs.String("snapshot", "", "load this snapshot file instead of fetching; needs no credentials and makes no request")
+	saveSnapshot := fs.String("save-snapshot", "",
+		"write the snapshot to this file (created readable by you only); it holds the tenant's whole inventory")
+	allowMismatch := fs.Bool("allow-count-mismatch", false,
+		"carry on when tenant.deviceCount differs from deviceSearch's totalCount (or the latter is null), marking devices incomplete with '?' instead of aborting")
+	noBrowser := fs.Bool("no-browser", false, "do not open a browser: print the URL only")
+	migration := fs.String("migration", "",
+		"ticks file for the migration list; by default the opened snapshot file, else migration.json beside the executable")
+	// Flags may come before or after a file name: parse, take one positional, parse the rest.
+	var files []string
+	err := fs.Parse(args)
+	for err == nil && fs.NArg() > 0 {
+		files = append(files, fs.Arg(0))
+		err = fs.Parse(fs.Args()[1:])
+	}
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, "Usage: lens-dump [flags] [snapshot file]\n\nRead-only Poly Lens dependency browser, served on 127.0.0.1 and opened in your browser.\nWithout a snapshot file it asks for the tenant ID, client ID and client secret; they are kept in memory only.\n\nFlags (one dash or two):")
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return 0
+		}
+		fmt.Fprintf(stderr, "lens-dump: %v (see --help)\n", err)
+		return 2
+	}
+	// One file name is a snapshot to open: that is how Windows passes a file dropped on the exe.
+	switch {
+	case len(files) > 1:
+		fmt.Fprintf(stderr, "lens-dump: one snapshot file at most, got %q (see --help)\n", files)
+		return 2
+	case len(files) == 1 && *snapshot != "":
+		fmt.Fprintf(stderr, "lens-dump: give the snapshot either as a file name or with --snapshot, not both (see --help)\n")
+		return 2
+	case len(files) == 1:
+		*snapshot = files[0]
+	}
+	fail := func(err error) int { fmt.Fprintf(stderr, "lens-dump: %v\n", err); return 1 }
+	var snap *Snapshot
+	if *snapshot != "" {
+		data, err := os.ReadFile(*snapshot)
+		if err != nil {
+			return fail(err)
+		}
+		if snap, err = LoadSnapshot(data); err != nil {
+			return fail(err)
+		}
+	} else {
+		// Typed each time, kept in memory only: nothing on disk holds the credentials.
+		a, restore := openAsker(stdin, stdout)
+		cfg, err := askCredentials(a)
+		restore()
+		if err != nil {
+			return fail(err)
+		}
+		progress := func(stage string, done int, total any) {
+			t := "?"
+			if total != nil {
+				t = fmt.Sprint(total)
+			}
+			fmt.Fprintf(stdout, "%s %d/%s\n", stage, done, t)
+		}
+		if snap, err = newClient(cfg).FetchAll(progress, *allowMismatch); err != nil {
+			return fail(err)
+		}
+	}
+	if *saveSnapshot != "" {
+		if err := writeAtomic(*saveSnapshot, snap.JSON()); err != nil {
+			return fail(err)
+		}
+	}
+	g, err := BuildGraph(snap)
+	if err != nil {
+		fmt.Fprintf(stderr, "lens-dump: snapshot cannot be graphed (%v)\n", err)
+		return 1
+	}
+	// Ticks file: --migration if given; else the opened snapshot itself, so a file sent to someone carries its
+	// ticks and their changes; else migration.json beside the exe.
+	var ticks *Ticks
+	switch {
+	case *migration != "":
+		ticks, err = OpenTicks(g, snap, *migration, false)
+	case *snapshot != "":
+		ticks, err = OpenTicks(g, snap, *snapshot, true)
+	default:
+		ticks, err = OpenTicks(g, snap, defaultMigrationPath(os.Executable()), false)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if b := ticks.State().Blocked; b != "" {
+		fmt.Fprintln(stdout, "lens-dump: "+b)
+	}
+	if err := serve(g, ticks, *noBrowser, stdout); err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+// Replaced by tests.
+var (
+	stdin     io.Reader = os.Stdin
+	newClient           = NewClient
+)
+
+var serve = func(g *Graph, ticks *Ticks, noBrowser bool, stdout io.Writer) error {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	return serveOn(l, g, ticks, noBrowser, stdout)
+}
+
+// serveOn serves g on l behind a random per-run token until the process is stopped.
+func serveOn(l net.Listener, g *Graph, ticks *Ticks, noBrowser bool, stdout io.Writer) error {
+	b := make([]byte, 32)
+	rand.Read(b)
+	token := hex.EncodeToString(b)
+	port := l.Addr().(*net.TCPAddr).Port
+	url := fmt.Sprintf("http://127.0.0.1:%d/%s/", port, token)
+	fmt.Fprintf(stdout, "lens-dump: serving on %s (Ctrl+C to stop)\n", url)
+	if !noBrowser {
+		if err := openBrowser(url); err != nil {
+			fmt.Fprintf(stdout, "lens-dump: could not open a browser (%v); open the URL above yourself\n", err)
+		}
+	}
+	return http.Serve(l, NewHandler(g, ticks, token, port))
+}
+
+var openBrowser = func(url string) error {
+	var c *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		c = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		c = exec.Command("open", url)
+	default:
+		c = exec.Command("xdg-open", url)
+	}
+	if err := c.Start(); err != nil {
+		return err
+	}
+	go c.Wait() // reap it; a launcher that fails after starting is not our error to report
+	return nil
+}

@@ -1,0 +1,48 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+)
+
+const fixturePath = "testdata/fixture_snapshot.json"
+
+func readFixture(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func loadFixture(t *testing.T) *Snapshot {
+	t.Helper()
+	s, err := LoadSnapshot(readFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestLoadSnapshotRejectsWrongTopLevel(t *testing.T) {
+	fx := strings.TrimSuffix(strings.TrimSpace(string(readFixture(t))), "}") + `, "extra": 1}`
+	for _, in := range []string{"not json", "[]", `{"tenant": {}}`, fx} {
+		_, err := LoadSnapshot([]byte(in))
+		var ae *ApiError
+		if !errors.As(err, &ae) || !strings.HasPrefix(ae.Msg, "not a lens-dump snapshot: ") {
+			t.Errorf("%.30q: got %v", in, err)
+		}
+	}
+}
+
+// The fixture is a snapshot as the tool writes it, plus a final newline (it was made by the old Python version,
+// so this also keeps old snapshot files readable and rewritten unchanged).
+func TestFixtureSnapshotBytesAreGolden(t *testing.T) {
+	want := strings.TrimSuffix(string(readFixture(t)), "\n")
+	if got := string(loadFixture(t).JSON()); got != want {
+		t.Fatal("snapshot bytes differ from the committed fixture")
+	}
+}
