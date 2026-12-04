@@ -119,7 +119,7 @@ func (g *Graph) TicksDocument(selected []string) Obj {
 		inc = append(inc, Obj{{"key", x.Key}, {"type", x.Type}, {"id", x.ID}, {"name", x.Name}, {"why", x.Why},
 			{"missing", x.Missing}, {"implied", x.Implied}})
 	}
-	return Obj{{"tenant", Obj{{"id", id}, {"name", name}}}, {"selected", sel}, {"included", inc},
+	return Obj{{"tenant", Obj{{"id", idText(id)}, {"name", name}}}, {"selected", sel}, {"included", inc},
 		{"mayBeIncomplete", g.MigrationMayBeIncomplete(set)}}
 }
 
@@ -149,7 +149,9 @@ func ParseTicks(v any) (string, []string, error) {
 		if !ok {
 			return "", nil, notTicks("selected holds a non-string")
 		}
-		sel = append(sel, k)
+		if !slices.Contains(sel, k) { // a hand-edited file may list one twice: one click must untick it
+			sel = append(sel, k)
+		}
 	}
 	return id, sel, nil
 }
@@ -206,39 +208,81 @@ type TickState struct {
 	Path, Blocked, SaveError string
 }
 
-func OpenTicks(g *Graph, snap *Snapshot, path string, inSnapshot bool) (*Ticks, error) {
+// tenantLabel names a tenant for a message: "Name (id)", or the id alone.
+func tenantLabel(id string, name any) string {
+	if n, ok := name.(string); ok && n != "" {
+		return n + " (" + id + ")"
+	}
+	return id
+}
+
+// OpenTicks reads the ticks from path. A file that cannot be read or belongs to another tenant is neither
+// loaded nor overwritten (blocked): the page says why, and browsing goes on.
+func OpenTicks(g *Graph, snap *Snapshot, path string, inSnapshot bool) *Ticks {
 	t := &Ticks{g: g, snap: snap, path: path, inSnapshot: inSnapshot, selected: []string{}}
+	block := func(why string) *Ticks {
+		t.blocked = why + "; ticks are not saved (use --migration to pick another file)"
+		return t
+	}
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return block(err.Error())
 	}
 	t.onDisk, t.onDiskExists = data, err == nil
 	var v any
 	if inSnapshot {
 		if snap.Migration == nil {
-			return t, nil
+			return t
 		}
 		v = snap.Migration
 	} else {
 		if !t.onDiskExists {
-			return t, nil
+			return t
 		}
 		if v, err = Decode(data); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, notTicks(err.Error()))
+			return block(path + ": " + notTicks(err.Error()).Error())
 		}
 	}
 	id, sel, err := ParseTicks(v)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return block(path + ": " + err.Error())
 	}
 	if own, _ := g.Tenant.Get("id"); id != idText(own) {
-		// Neither loaded nor overwritten: a list for one tenant must never be applied to, or replaced by, another.
-		t.blocked = fmt.Sprintf("%s belongs to tenant %s, not %s; ticks are not saved (use --migration to pick another file)",
-			path, id, idText(own))
-		return t, nil
+		// A list for one tenant must never be applied to, or replaced by, another.
+		to, _ := v.(Obj).Get("tenant")
+		tobj, _ := to.(Obj)
+		name, _ := tobj.Get("name")
+		ownName, _ := g.Tenant.Get("name")
+		return block(fmt.Sprintf("%s belongs to tenant %s, not %s", path, tenantLabel(id, name), tenantLabel(idText(own), ownName)))
 	}
 	t.selected = sel
-	return t, nil
+	return t
+}
+
+// Adopt takes over old's ticks and saves them here: --save-snapshot moves the ticks into the new file.
+func (t *Ticks) Adopt(old *Ticks) {
+	old.mu.Lock()
+	sel := append([]string{}, old.selected...)
+	old.mu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.blocked != "" || len(sel) == 0 || slices.Equal(sel, t.selected) {
+		return
+	}
+	t.selected = sel
+	t.saved(t.save())
+}
+
+// errNotSaved marks a Set error as a failed save (the tick is kept), not a refused change.
+var errNotSaved = errors.New("ticks not saved")
+
+func (t *Ticks) saved(err error) error {
+	t.saveError = ""
+	if err != nil {
+		t.saveError = "ticks not saved: " + err.Error()
+		return fmt.Errorf("%w: %v", errNotSaved, err)
+	}
+	return nil
 }
 
 // Set ticks or unticks key and saves. A save error is returned and shown, and the change is kept in memory.
@@ -254,6 +298,9 @@ func (t *Ticks) Set(key string, on bool) error {
 		return nil
 	case on && t.g.Records[key] == nil:
 		return fmt.Errorf("%s is not in the data", key)
+	case on && IsSynthetic(t.g.Records[key]):
+		// Its key is made up from where it sits in the data: a later snapshot may give it to another record.
+		return fmt.Errorf("%s has no id of its own and cannot be ticked", key)
 	case on:
 		t.selected = append(t.selected, key)
 	case i < 0:
@@ -266,12 +313,7 @@ func (t *Ticks) Set(key string, on bool) error {
 		}
 		t.selected = slices.Delete(t.selected, i, i+1)
 	}
-	err := t.save()
-	t.saveError = ""
-	if err != nil {
-		t.saveError = "ticks not saved: " + err.Error()
-	}
-	return err
+	return t.saved(t.save())
 }
 
 // save writes the ticks file, unless it changed on disk since this process last read or wrote it (a second

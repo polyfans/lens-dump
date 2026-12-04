@@ -24,6 +24,8 @@ Es gibt keine Konfigurationsdatei. Ein Live-Lauf fragt bei jedem Start im Konsol
 
 Einfügen funktioniert (Rechtsklick oder Strg+V in der Windows-Konsole). Die Werte liegen nur im Arbeitsspeicher: Sie werden nie in eine Datei geschrieben, nie auf der Seite angezeigt, sind nie Teil eines Exports und sind weg, sobald das Programm endet. Wer eine Snapshot-Datei öffnet, wird nach nichts gefragt. Ein falscher Wert scheitert beim Token-Austausch (`token exchange failed: HTTP 401 …`); dann einfach neu starten. Eingaben, die per Pipe statt über eine Konsole kommen, werden Zeile für Zeile in derselben Reihenfolge gelesen.
 
+**Git Bash (mintty) und Ausführungsfenster von IDEs sind keine Konsolen:** Dort ist das Secret beim Tippen sichtbar, und das Programm weist vor der Abfrage darauf hin. Starte die exe per Doppelklick, aus cmd oder PowerShell, oder in Git Bash mit `winpty lens-dump-windows-amd64.exe`.
+
 Token- und GraphQL-Adresse sind fest eingebaut. Die Region liest das Programm aus dem Tenant selbst (`tenant.region.id`) und gibt sie an `deviceSearch` weiter, dessen eigener Standard `US-1` ist: Ohne sie liest ein `EU-1`-Tenant 0 Geräte, ohne Fehlermeldung.
 
 ## Starten
@@ -39,7 +41,7 @@ Das Programm ist nicht signiert, daher kann Windows SmartScreen beim ersten Mal 
 | Option | Bedeutung |
 |--------|-----------|
 | `--snapshot DATEI` | einen gespeicherten Snapshot laden statt neu zu laden. Die oberste Zeile der Seite nennt den Tenant, aus dem der Snapshot stammt |
-| `--save-snapshot DATEI` | die geladenen Rohdaten als JSON schreiben, nur für dich lesbar (geht auch zusammen mit `--snapshot`, um einen zu kopieren) |
+| `--save-snapshot DATEI` | die geladenen Rohdaten als JSON schreiben, nur für dich lesbar (geht auch zusammen mit `--snapshot`, um einen zu kopieren). Die Haken werden ab dann darin gespeichert |
 | `--allow-count-mismatch` | siehe *Erster Lauf*: bei abweichender Geräteanzahl weitermachen und Geräte als unvollständig markieren |
 | `--no-browser` | keinen Browser öffnen, nur die URL ausgeben (für eine Remote-Shell oder wenn das Öffnen nicht klappt) |
 | `--migration DATEI` | wo die Migrationshaken gespeichert werden; siehe *Datensätze für eine Migration markieren* |
@@ -63,7 +65,9 @@ dieser Haken gesetzt ist:
 
 Eine Policy bringt selbst nichts mit: Wer eine Policy abhakt, bekommt nur diese Policy, und eine Familien-Policy, die
 über eine Studio X52 hereinkommt, zieht nicht jede andere X52 mit. Was einen Datensatz nur *benutzt*, kommt nicht mit:
-Wer einen Standort abhakt, hakt damit nicht dessen Räume oder Geräte ab. Policies lassen sich nie als vollständig
+Wer einen Standort abhakt, hakt damit nicht dessen Räume oder Geräte ab. Ein Datensatz, dessen ID lens-dump selbst
+bilden musste (`[id synthesised]`), lässt sich nicht selbst abhaken: Ein späterer Snapshot kann diese ID einem anderen
+Datensatz geben; mitgenommen wird er trotzdem, wenn ein abgehakter Datensatz ihn braucht. Policies lassen sich nie als vollständig
 nachweisen (siehe *Erster Lauf*), daher steht über dem Baum "may be incomplete", sobald die Liste ein Gerät, einen
 Standort oder eine Gerätegruppe enthält. Mit der Maus über einem ausgegrauten Kästchen, oder nach Auswahl des
 Datensatzes, steht, warum er dabei ist ("needed by …", "applies to …").
@@ -71,12 +75,16 @@ Datensatzes, steht, warum er dabei ist ("needed by …", "applies to …").
 **Wo die Haken gespeichert werden** (bei jedem Klick gespeichert, beim Start gelesen):
 
 1. `--migration DATEI`, falls angegeben;
-2. sonst, wenn eine Snapshot-Datei geöffnet wurde, **genau diese Datei** (sie bekommt einen Abschnitt `migration`);
-3. sonst `migration.json` neben der exe.
+2. sonst, wenn ein Snapshot mit `--save-snapshot` gespeichert wird, **diese neue Datei** ("Speichern unter": Eine Kopie
+   behält die Haken, mit denen sie kopiert wurde, ein Live-Lauf übernimmt die Haken aus `migration.json`), sodass sie
+   beim erneuten Öffnen da sind;
+3. sonst, wenn eine Snapshot-Datei geöffnet wurde, **genau diese Datei** (sie bekommt einen Abschnitt `migration`);
+4. sonst `migration.json` neben der exe.
 
-Eine Hakendatei, die zu einem anderen Tenant gehört, wird weder geladen noch überschrieben: Die Seite sagt das, und die
-Kästchen sind gesperrt. Eine Hakendatei, die sich nicht lesen lässt, verhindert den Start, statt ersetzt zu werden. Ein
-abgehakter Datensatz, der nicht mehr in den Daten ist, bleibt in der Liste und wird als fehlend gekennzeichnet.
+Eine Hakendatei (oder der Abschnitt `migration` eines Snapshots), die sich nicht lesen lässt oder zu einem anderen
+Tenant gehört, wird weder geladen noch überschrieben: Die Seite sagt, warum, die Kästchen sind gesperrt, und das
+Durchsehen funktioniert wie gewohnt. **Export** liefert dann eine Kopie ohne Haken. Ein abgehakter Datensatz, der
+nicht mehr in den Daten ist, bleibt in der Liste und wird als fehlend gekennzeichnet.
 
 **Weitergeben:** **Export** (über dem Baum) lädt die aktuellen Daten samt Haken als eine Datei herunter,
 `<tenant>-<datum>.snapshot.json`. Schick sie jemandem; diese Person zieht sie auf ihre exe (keine Zugangsdaten, kein

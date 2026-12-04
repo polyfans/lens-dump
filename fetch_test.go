@@ -20,7 +20,7 @@ type lensCall struct {
 	auth  string
 }
 
-// fakeLens answers each query by its field name from per-field page lists, like FakeLens in tests/test_api.py.
+// fakeLens answers each query by its field name from per-field page lists.
 type fakeLens struct {
 	tenant     any
 	pages      map[string][]any

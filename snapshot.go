@@ -17,8 +17,9 @@ type Snapshot struct {
 	Tenant   Obj
 	Tables   map[string]any
 	Complete Obj
-	// Migration is the optional ticks section, last in the file; nil when nothing is ticked.
-	Migration Obj
+	// Migration is the optional ticks section, last in the file; nil when nothing is ticked. Read as it is:
+	// a damaged section blocks the ticks (OpenTicks), not the browsing.
+	Migration any
 }
 
 func notSnapshot(format string, a ...any) error {
@@ -52,11 +53,7 @@ func LoadSnapshot(data []byte) (*Snapshot, error) {
 				s.Complete = o
 			}
 		case f.Key == "migration":
-			o, ok := f.Val.(Obj)
-			if !ok {
-				return nil, notSnapshot("'migration' is not an object")
-			}
-			s.Migration = o
+			s.Migration = f.Val
 		case slices.Contains(Stages, f.Key):
 			s.Tables[f.Key] = f.Val
 		default:

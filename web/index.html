@@ -141,6 +141,7 @@ function rowButton(row) {
   const cb = el("input");
   cb.type = "checkbox";
   cb.setAttribute("aria-label", "include " + row.name + " in the migration");
+  cb.dataset.synthetic = row.synthetic ? "1" : "";
   cb.addEventListener("change", () => tick(row.key, cb.checked));
   state.boxes.set(row.key, cb);
   const line = el("div", "rowline");
@@ -155,9 +156,11 @@ function applyTicks() {
   const inc = new Map(m.included.map(x => [x.key, x]));
   for (const [k, cb] of state.boxes) {
     const x = inc.get(k);
+    // A synthesised id is made up from where the record sits: a later snapshot may give it to another record.
+    const synth = !x && !!cb.dataset.synthetic;
     cb.checked = !!x;
-    cb.disabled = !!m.blocked || (!!x && x.implied);
-    cb.title = x ? x.why : "";
+    cb.disabled = !!m.blocked || (!!x && x.implied) || synth;
+    cb.title = x ? x.why : synth ? "no id of its own: cannot be ticked" : "";
   }
 }
 

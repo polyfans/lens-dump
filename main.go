@@ -40,12 +40,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 	snapshot := fs.String("snapshot", "", "load this snapshot file instead of fetching; needs no credentials and makes no request")
 	saveSnapshot := fs.String("save-snapshot", "",
-		"write the snapshot to this file (created readable by you only); it holds the tenant's whole inventory")
+		"write the snapshot to this file (created readable by you only); it holds the tenant's whole inventory, and the ticks from then on")
 	allowMismatch := fs.Bool("allow-count-mismatch", false,
 		"carry on when tenant.deviceCount differs from deviceSearch's totalCount (or the latter is null), marking devices incomplete with '?' instead of aborting")
 	noBrowser := fs.Bool("no-browser", false, "do not open a browser: print the URL only")
 	migration := fs.String("migration", "",
-		"ticks file for the migration list; by default the opened snapshot file, else migration.json beside the executable")
+		"ticks file for the migration list; by default the saved or opened snapshot file, else migration.json beside the executable")
 	// Flags may come before or after a file name: parse, take one positional, parse the rest.
 	var files []string
 	err := fs.Parse(args)
@@ -113,19 +113,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "lens-dump: snapshot cannot be graphed (%v)\n", err)
 		return 1
 	}
-	// Ticks file: --migration if given; else the opened snapshot itself, so a file sent to someone carries its
-	// ticks and their changes; else migration.json beside the exe.
+	// Ticks file: --migration if given; else the saved snapshot; else the opened snapshot itself, so a file sent to
+	// someone carries its ticks and their changes; else migration.json beside the exe.
 	var ticks *Ticks
 	switch {
 	case *migration != "":
-		ticks, err = OpenTicks(g, snap, *migration, false)
+		ticks = OpenTicks(g, snap, *migration, false)
+	case *saveSnapshot != "":
+		// Save as: from now on the ticks are kept in the file just written, so reopening it shows them. A copy
+		// carries its ticks already; a live run takes over those in migration.json.
+		ticks = OpenTicks(g, snap, *saveSnapshot, true)
+		if *snapshot == "" {
+			ticks.Adopt(OpenTicks(g, snap, defaultMigrationPath(exePath()), false))
+		}
 	case *snapshot != "":
-		ticks, err = OpenTicks(g, snap, *snapshot, true)
+		ticks = OpenTicks(g, snap, *snapshot, true)
 	default:
-		ticks, err = OpenTicks(g, snap, defaultMigrationPath(os.Executable()), false)
-	}
-	if err != nil {
-		return fail(err)
+		ticks = OpenTicks(g, snap, defaultMigrationPath(exePath()), false)
 	}
 	if b := ticks.State().Blocked; b != "" {
 		fmt.Fprintln(stdout, "lens-dump: "+b)
@@ -140,6 +144,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 var (
 	stdin     io.Reader = os.Stdin
 	newClient           = NewClient
+	exePath             = os.Executable
 )
 
 var serve = func(g *Graph, ticks *Ticks, noBrowser bool, stdout io.Writer) error {

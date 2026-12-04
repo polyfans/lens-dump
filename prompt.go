@@ -85,15 +85,21 @@ func (a termAsker) ask(prompt string, hidden bool) (string, error) {
 
 func (a termAsker) say(msg string) { fmt.Fprintln(a.t, msg) }
 
+var goos = runtime.GOOS // replaced by tests
+
 // openAsker picks how to ask on in/out; restore undoes any terminal mode change and is always safe to call.
 var openAsker = func(in io.Reader, out io.Writer) (asker, func()) {
 	plain := lineAsker{r: bufio.NewReader(in), out: out}
 	f, ok := in.(*os.File)
 	if !ok || !term.IsTerminal(int(f.Fd())) {
+		if goos == "windows" { // Git Bash (mintty) or an IDE run window: a pipe, so nothing can hide the input
+			fmt.Fprintln(out, "Note: this window is not a console, so the client secret will show as you type it.\n"+
+				"To hide it, double-click the exe, run it from cmd or PowerShell, or in Git Bash use: winpty lens-dump.exe")
+		}
 		return plain, func() {}
 	}
 	fd := int(f.Fd())
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		plain.hidden = func() (string, error) { b, err := term.ReadPassword(fd); return string(b), err }
 		return plain, func() {}
 	}

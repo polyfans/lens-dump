@@ -230,11 +230,12 @@ func TestLiveRunTicksGoBesideTheExe(t *testing.T) {
 	eq(t, defaultMigrationPath("", errors.New("x")), "migration.json")
 }
 
-func TestAnInvalidTicksFileStopsTheStart(t *testing.T) {
+func TestAnInvalidTicksFileIsSaidAndServingGoesOn(t *testing.T) {
+	calls := recordServe(t)
 	m := filepath.Join(t.TempDir(), "m.json")
 	os.WriteFile(m, []byte("junk"), 0o600)
-	if e := failsCleanly(t, "--snapshot", fixturePath, "--migration", m); !strings.Contains(e, "not a lens-dump ticks file") {
-		t.Fatal(e)
+	if code, out, e := runMain("--snapshot", fixturePath, "--migration", m); code != 0 || len(*calls) != 1 || !strings.Contains(out, "not a lens-dump ticks file") {
+		t.Fatal(code, out, e)
 	}
 	b, _ := os.ReadFile(m)
 	eq(t, string(b), "junk")
@@ -255,4 +256,19 @@ func failsCleanlyCode(t *testing.T, want int, args ...string) bool {
 	calls := recordServe(t)
 	code, _, errText := runMain(args...)
 	return code == want && strings.HasPrefix(errText, "lens-dump: ") && len(*calls) == 0
+}
+
+func TestASavedCopyKeepsTheTicksFromNowOn(t *testing.T) {
+	recordServe(t)
+	a := fixtureCopy(t)
+	runMain(a)
+	lastTicks.Set("Device:dev-1", true)
+	b := filepath.Join(t.TempDir(), "b.snapshot.json")
+	if code, _, e := runMain(a, "--save-snapshot", b); code != 0 {
+		t.Fatal(e)
+	}
+	eq(t, lastTicks.State().Path, b)
+	lastTicks.Set("Tag:tag-fin", true)
+	eq(t, savedSelected(t, b), []string{"Device:dev-1", "Tag:tag-fin"})
+	eq(t, savedSelected(t, a), []string{"Device:dev-1"})
 }

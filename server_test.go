@@ -81,22 +81,14 @@ func fixtureHandler(t *testing.T) http.Handler {
 	t.Helper()
 	s := loadFixture(t)
 	g := mustGraph(t, s)
-	tk, err := OpenTicks(g, s, filepath.Join(t.TempDir(), "migration.json"), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return NewHandler(g, tk, "tok", 4321)
+	return NewHandler(g, OpenTicks(g, s, filepath.Join(t.TempDir(), "migration.json"), false), "tok", 4321)
 }
 
 // testHandler serves g with ticks kept in a fresh migration.json.
 func testHandler(t *testing.T, g *Graph) http.Handler {
 	t.Helper()
 	s := &Snapshot{Tenant: g.Tenant, Tables: map[string]any{}}
-	tk, err := OpenTicks(g, s, filepath.Join(t.TempDir(), "migration.json"), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return NewHandler(g, tk, "tok", 4321)
+	return NewHandler(g, OpenTicks(g, s, filepath.Join(t.TempDir(), "migration.json"), false), "tok", 4321)
 }
 
 func TestWrongTokenIs404AndWrongHostIs403(t *testing.T) {
@@ -325,10 +317,7 @@ func TestTickOnABlockedFileIs409(t *testing.T) {
 	g := fixtureGraph(t)
 	m := filepath.Join(t.TempDir(), "migration.json")
 	os.WriteFile(m, []byte(`{"tenant": {"id": "other"}, "selected": []}`), 0o600)
-	tk, err := OpenTicks(g, &Snapshot{Tenant: g.Tenant}, m, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tk := OpenTicks(g, &Snapshot{Tenant: g.Tenant}, m, false)
 	w := post(t, NewHandler(g, tk, "tok", 4321), "/tok/api/tick", "application/json", "", tickDev1)
 	eq(t, w.Code, 409)
 	if r := decodeTick(t, w); !strings.Contains(r.Blocked, "other") {
@@ -384,7 +373,7 @@ func TestPageHasCheckboxesAndExport(t *testing.T) {
 // tick answers must not overwrite newer ones, and a tick must not re-fetch (and so drop) a row click.
 func TestPageHandlesMissingTicksAndTickRaces(t *testing.T) {
 	p := page(t)
-	for _, want := range []string{"not in data: ", "tickSeq", "migrationWhy("} {
+	for _, want := range []string{"not in data: ", "tickSeq", "migrationWhy(", "cb.dataset.synthetic"} {
 		if !strings.Contains(p, want) {
 			t.Error("page lacks", want)
 		}

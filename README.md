@@ -24,6 +24,8 @@ There is no configuration file. A live run asks for three values in the console 
 
 Pasting works (right-click or Ctrl+V in the Windows console). The values are kept in memory only: never written to a file, never shown on the page, never part of an export, and gone when the program closes. Opening a snapshot file asks for nothing. A wrong value fails at the token exchange (`token exchange failed: HTTP 401 …`); start it again. Input piped in (not a console) is read line by line, in the same order.
 
+**Git Bash (mintty) and IDE run windows are not consoles:** there the secret shows as you type it, and the program says so before asking. Double-click the exe, run it from cmd or PowerShell, or in Git Bash start it with `winpty lens-dump-windows-amd64.exe`.
+
 The token and GraphQL endpoints are built in. The region is read from the tenant itself (`tenant.region.id`) and passed to `deviceSearch`, whose own default is `US-1`: without it an `EU-1` tenant reads 0 devices with no error.
 
 ## Run
@@ -39,7 +41,7 @@ The binary is not code-signed, so Windows SmartScreen may warn the first time: *
 | Flag | Meaning |
 |------|---------|
 | `--snapshot FILE` | load a saved snapshot instead of fetching. The page's top line names the tenant the snapshot came from |
-| `--save-snapshot FILE` | write the raw fetched records as JSON, readable by you only (also works together with `--snapshot`, to copy one) |
+| `--save-snapshot FILE` | write the raw fetched records as JSON, readable by you only (also works together with `--snapshot`, to copy one). The ticks are kept in it from then on |
 | `--allow-count-mismatch` | see *First run*: continue past a device-count disagreement, marking Devices incomplete |
 | `--no-browser` | do not open a browser, only print the URL (for a remote shell, or if opening fails) |
 | `--migration FILE` | where the migration ticks are kept; see *Marking records for a migration* |
@@ -61,19 +63,22 @@ record depends on is ticked too, greyed out, and cannot be unticked while that t
 
 A policy brings nothing itself: ticking a policy gives just that policy, and a family policy pulled in by one Studio
 X52 does not pull in every other X52. What merely *uses* a record does not come along: ticking a site does not tick
-its rooms or devices. Policies can never be proven complete (see *First run*), so the count above the tree says
+its rooms or devices. A record whose id lens-dump had to make up (`[id synthesised]`) cannot be ticked itself: a
+later snapshot may give that id to another record; it still comes along when a ticked record needs it. Policies can never be proven complete (see *First run*), so the count above the tree says
 "may be incomplete" whenever the list holds a device, site or device group. Hover a greyed box, or select the record,
 to see why it is in ("needed by …", "applies to …").
 
 **Where the ticks are kept** (saved on every click, read at start):
 
 1. `--migration FILE` if given;
-2. else, when a snapshot file was opened, **that file itself** (a `migration` section is added to it);
-3. else `migration.json` beside the exe.
+2. else, when a snapshot is saved with `--save-snapshot`, **that new file** ("save as": a copy carries the ticks it
+   was copied with, a live run takes over the ticks in `migration.json`), so reopening it shows them;
+3. else, when a snapshot file was opened, **that file itself** (a `migration` section is added to it);
+4. else `migration.json` beside the exe.
 
-A ticks file that belongs to another tenant is neither loaded nor overwritten: the page says so and the checkboxes
-are disabled. A ticks file that cannot be read stops the start instead of being replaced. A ticked record that is no
-longer in the data stays in the list, marked missing.
+A ticks file (or a snapshot's `migration` section) that cannot be read, or that belongs to another tenant, is neither
+loaded nor overwritten: the page says why, the checkboxes are disabled, and browsing works as usual. **Export** then
+gives a copy with no ticks. A ticked record that is no longer in the data stays in the list, marked missing.
 
 **Sharing:** **Export** (above the tree) downloads the current data plus the ticks as one file,
 `<tenant>-<date>.snapshot.json`. Send it to someone; they drop it on their exe (no credentials, no network) and see

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -127,11 +128,7 @@ func openTicks(t *testing.T, snapPath, ticksPath string, inSnapshot bool) (*Tick
 		t.Fatal(err)
 	}
 	g := mustGraph(t, s)
-	tk, err := OpenTicks(g, s, ticksPath, inSnapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tk, g
+	return OpenTicks(g, s, ticksPath, inSnapshot), g
 }
 
 func savedSelected(t *testing.T, path string) []string {
@@ -164,10 +161,6 @@ func TestASnapshotRoundTripsItsMigrationSection(t *testing.T) {
 	eq(t, string(EncodePython(back.Migration)), string(EncodePython(s.Migration)))
 	top, _ := Decode(b)
 	eq(t, top.(Obj)[len(top.(Obj))-1].Key, "migration")
-	if _, err := LoadSnapshot([]byte(`{"tenant":{},"sites":[],"rooms":[],"tags":[],"devices":[],"policies":[],"device_groups":[],"users":[],"user_groups":[],"complete":{},"migration":[]}`)); err == nil ||
-		!strings.Contains(err.Error(), "'migration' is not an object") {
-		t.Fatal(err)
-	}
 }
 
 func TestTicksDocumentShape(t *testing.T) {
@@ -249,7 +242,7 @@ func TestATicksFileOfAnotherTenantIsNeitherLoadedNorOverwritten(t *testing.T) {
 	os.WriteFile(m, []byte(orig), 0o600)
 	tk, _ := openTicks(t, fixturePath, m, false)
 	s := tk.State()
-	if !strings.Contains(s.Blocked, "other") || !strings.Contains(s.Blocked, "tenant-1") || len(s.Selected) != 0 {
+	if !strings.Contains(s.Blocked, "tenant O (other), not Fixture Tenant (tenant-1)") || len(s.Selected) != 0 {
 		t.Fatalf("%+v", s)
 	}
 	if err := tk.Set("Tag:tag-fin", true); err == nil {
@@ -259,15 +252,29 @@ func TestATicksFileOfAnotherTenantIsNeitherLoadedNorOverwritten(t *testing.T) {
 	eq(t, string(b), orig)
 }
 
-func TestAnInvalidTicksFileIsAnErrorAndUntouched(t *testing.T) {
+// A ticks file or migration section that cannot be read blocks the ticks, never the browsing.
+func TestAnInvalidTicksFileIsBlockedAndUntouched(t *testing.T) {
 	m := filepath.Join(t.TempDir(), "migration.json")
 	os.WriteFile(m, []byte("not json"), 0o600)
-	s := loadFixture(t)
-	if _, err := OpenTicks(mustGraph(t, s), s, m, false); err == nil || !strings.Contains(err.Error(), "not a lens-dump ticks file") {
-		t.Fatal(err)
+	tk, _ := openTicks(t, fixturePath, m, false)
+	if !strings.Contains(tk.State().Blocked, "not a lens-dump ticks file") || tk.Set("Tag:tag-fin", true) == nil {
+		t.Fatalf("%+v", tk.State())
 	}
 	b, _ := os.ReadFile(m)
 	eq(t, string(b), "not json")
+}
+
+func TestADamagedMigrationSectionStillOpens(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "bad.snapshot.json")
+	orig := strings.TrimSuffix(strings.TrimSpace(string(readFixture(t))), "}") + ",\n  \"migration\": []\n}"
+	os.WriteFile(p, []byte(orig), 0o600)
+	tk, _ := openTicks(t, p, p, true)
+	if !strings.Contains(tk.State().Blocked, "not a lens-dump ticks file") || tk.Set("Tag:tag-fin", true) == nil {
+		t.Fatalf("%+v", tk.State())
+	}
+	b, _ := os.ReadFile(p)
+	eq(t, string(b), orig)
+	eq(t, string(tk.Export()), strings.TrimSuffix(string(readFixture(t)), "\n")) // Export gives a clean file
 }
 
 func TestAFailedSaveKeepsTheFileAndTheTick(t *testing.T) {
@@ -350,4 +357,75 @@ func TestAReadOnlyFileIsNotReplaced(t *testing.T) {
 	eq(t, st.Mode().Perm(), os.FileMode(0o444))
 	b, _ := os.ReadFile(p)
 	eq(t, string(b), string(readFixture(t)))
+}
+
+func TestANumericTenantIDIsSavedAsText(t *testing.T) {
+	s := loadFixture(t)
+	n, _ := Decode([]byte("7"))
+	for i := range s.Tenant {
+		if s.Tenant[i].Key == "id" {
+			s.Tenant[i].Val = n
+		}
+	}
+	m := filepath.Join(t.TempDir(), "migration.json")
+	g := mustGraph(t, s)
+	if err := OpenTicks(g, s, m, false).Set("Device:dev-1", true); err != nil {
+		t.Fatal(err)
+	}
+	again := OpenTicks(g, s, m, false).State()
+	if again.Blocked != "" {
+		t.Fatal(again.Blocked)
+	}
+	eq(t, again.Selected, []string{"Device:dev-1"})
+}
+
+func TestATickListedTwiceIsReadOnce(t *testing.T) {
+	m := filepath.Join(t.TempDir(), "migration.json")
+	os.WriteFile(m, []byte(`{"tenant": {"id": "tenant-1"}, "selected": ["Tag:tag-fin", "Tag:tag-fin"]}`), 0o600)
+	tk, _ := openTicks(t, fixturePath, m, false)
+	eq(t, tk.State().Selected, []string{"Tag:tag-fin"})
+	if err := tk.Set("Tag:tag-fin", false); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, len(tk.State().Selected), 0)
+}
+
+// A synthesised key is made up from the record's position: a later snapshot may give it to another record.
+func TestARecordWithASynthesisedIDCannotBeTicked(t *testing.T) {
+	s := loadFixture(t)
+	base := s.Tables["policies"].([]any)[0].(Obj)
+	s.Tables["policies"] = []any{base, append(Obj{}, base...)}
+	g := mustGraph(t, s)
+	tk := OpenTicks(g, s, filepath.Join(t.TempDir(), "m.json"), false)
+	if err := tk.Set("Policy:pol-1#2", true); err == nil || !strings.Contains(err.Error(), "no id of its own") {
+		t.Fatal(err)
+	}
+	if err := tk.Set("Policy:pol-1", true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The tick handler tells a refusal (409) from a failed save (200, reported in the state) by the error itself.
+func TestAFailedSaveIsAnErrNotSaved(t *testing.T) {
+	m := filepath.Join(t.TempDir(), "migration.json")
+	tk, _ := openTicks(t, fixturePath, m, false)
+	os.WriteFile(m, []byte(`{"tenant": {"id": "tenant-1"}, "selected": []}`), 0o600) // changed on disk
+	if err := tk.Set("Device:dev-1", true); !errors.Is(err, errNotSaved) {
+		t.Fatal(err)
+	}
+	if err := tk.Set("Device:nope", true); err == nil || errors.Is(err, errNotSaved) {
+		t.Fatal(err)
+	}
+}
+
+// --save-snapshot is "save as": the ticks are kept in the new file, starting from the ones it would replace.
+func TestAdoptCarriesTicksIntoTheSavedFile(t *testing.T) {
+	m := filepath.Join(t.TempDir(), "migration.json")
+	os.WriteFile(m, []byte(`{"tenant": {"id": "tenant-1"}, "selected": ["Tag:tag-fin"]}`), 0o600)
+	old, _ := openTicks(t, fixturePath, m, false)
+	p := fixtureCopy(t)
+	tk, _ := openTicks(t, p, p, true)
+	tk.Adopt(old)
+	eq(t, savedSelected(t, p), []string{"Tag:tag-fin"})
+	eq(t, tk.State().Selected, []string{"Tag:tag-fin"})
 }

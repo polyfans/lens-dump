@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"io"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -104,6 +106,42 @@ func TestALiveRunPromptsThenFetches(t *testing.T) {
 		t.Fatal(code, out, e)
 	}
 	eq(t, got, Config{ClientID: "the-client-id", ClientSecret: "supersecret", TenantID: "t"})
+}
+
+// A live run that saves a snapshot keeps its ticks in it, starting from those in migration.json beside the exe.
+func TestALiveRunWithSaveSnapshotKeepsTheTicksInIt(t *testing.T) {
+	recordServe(t)
+	srv := httptest.NewServer(lens(nil))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "migration.json"), []byte(`{"tenant": {"id": "t"}, "selected": ["Device:dev-1"]}`), 0o600)
+	oldIn, oldClient, oldExe := stdin, newClient, exePath
+	stdin = strings.NewReader("t\nc\ns\n")
+	newClient = func(cfg Config) *Client {
+		c := NewClient(cfg)
+		c.TokenURL, c.APIURL = srv.URL+"/oauth/token", srv.URL+"/graphql"
+		return c
+	}
+	exePath = func() (string, error) { return filepath.Join(dir, "lens-dump.exe"), nil }
+	t.Cleanup(func() { stdin, newClient, exePath = oldIn, oldClient, oldExe })
+	p := filepath.Join(dir, "x.snapshot.json")
+	if code, _, e := runMain("--save-snapshot", p); code != 0 {
+		t.Fatal(e)
+	}
+	eq(t, lastTicks.State().Path, p)
+	eq(t, savedSelected(t, p), []string{"Device:dev-1"})
+}
+
+// Git Bash (mintty) and IDE run windows are pipes, not consoles: the secret cannot be hidden there, so say so.
+func TestNotAConsoleOnWindowsSaysTheSecretShows(t *testing.T) {
+	old := goos
+	t.Cleanup(func() { goos = old })
+	for os, want := range map[string]bool{"windows": true, "linux": false} {
+		goos = os
+		var out bytes.Buffer
+		openAsker(strings.NewReader(""), &out)
+		eq(t, strings.Contains(out.String(), "winpty"), want)
+	}
 }
 
 // rawTerm is what a raw-mode terminal looks like to term.Terminal: keystrokes in, everything drawn out.

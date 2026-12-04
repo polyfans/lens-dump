@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -244,7 +245,7 @@ func NewHandler(g *Graph, ticks *Ticks, token string, port int) http.Handler {
 				return
 			}
 			// A failed save is reported in the state (saveError) and the tick is kept; a refused change is 409.
-			if err := ticks.Set(req.Key, req.Ticked); err != nil && ticks.State().SaveError == "" {
+			if err := ticks.Set(req.Key, req.Ticked); err != nil && !errors.Is(err, errNotSaved) {
 				status = http.StatusConflict
 			}
 			body = tickState(ticks)
