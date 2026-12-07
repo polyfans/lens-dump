@@ -29,12 +29,11 @@ main { display: grid; grid-template-columns: minmax(260px, 45%) 1fr; min-height:
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 0; overflow: auto; }
 #left { display: grid; grid-template-rows: auto auto 1fr; overflow: hidden; }
 #migration { margin: 0 8px 6px; display: flex; flex-wrap: wrap; gap: .4em 1.2em; align-items: baseline; }
-#migration a { color: inherit; font-weight: bold; }
 #mig-msg { flex-basis: 100%; color: var(--down); font-weight: bold; }
 #mig-msg:empty { display: none; }
 #mig-missing { flex-basis: 100%; }
 #mig-missing:empty { display: none; }
-#mig-missing button, #untick-all { font: inherit; margin-left: 1ch; }
+#mig-missing button, #export, #untick-all { font: inherit; margin-left: 1ch; }
 summary input { margin: 0 .4em 0 0; vertical-align: -2px; }
 .rowline { display: flex; align-items: center; gap: .3em; }
 .rowline input { margin: 0; flex: none; }
@@ -94,7 +93,7 @@ footer { padding: 6px 12px; border-top: 1px solid var(--line); color: var(--dim)
 <main>
   <section id="left">
     <input id="filter" type="search" placeholder="filter by name… ( / )" autocomplete="off" spellcheck="false" aria-label="filter by name">
-    <div id="migration"><span id="mig-count"></span><a id="export" href="api/export" download>Export</a><button id="untick-all" type="button" disabled>Untick all</button><span id="mig-msg"></span><div id="mig-missing"></div></div>
+    <div id="migration"><span id="mig-count"></span><button id="export" type="button">Export</button><button id="untick-all" type="button" disabled>Untick all</button><span id="mig-msg"></span><div id="mig-missing"></div></div>
     <div id="tree" role="tree"></div>
   </section>
   <div id="right">
@@ -408,6 +407,9 @@ function reveal(key) {
   for (let d = b.parentElement; d; d = d.parentElement) if (d.tagName === "DETAILS") d.open = true;
   b.scrollIntoView({block: "nearest"});
 }
+
+// The answer is an attachment, so the page stays where it is.
+$("export").addEventListener("click", () => { location.href = "api/export"; });
 
 $("untick-all").addEventListener("click", () => {
   const m = state.migration;

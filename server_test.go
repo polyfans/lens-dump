@@ -362,7 +362,7 @@ func TestRecordShowsItsMigrationStatus(t *testing.T) {
 
 func TestPageHasCheckboxesAndExport(t *testing.T) {
 	p := page(t)
-	for _, want := range []string{`type = "checkbox"`, `"api/tick"`, `"api/export"`, `"api/migration"`} {
+	for _, want := range []string{`type = "checkbox"`, `"api/tick"`, `"api/export"`, `"api/migration"`, `<button id="export" type="button">Export</button>`} {
 		if !strings.Contains(p, want) {
 			t.Error("page lacks", want)
 		}
