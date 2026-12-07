@@ -12,7 +12,14 @@ Go 1.27 or later. Nothing else is needed: Windows and macOS binaries cross-compi
 
     ./build.sh      # → dist/lens-dump-windows-amd64.exe, dist/lens-dump-linux-amd64, dist/lens-dump-darwin-arm64
 
-`build.sh` uses `go` from `PATH`, else `~/.local/go/bin/go`, else whatever `GO=` names. `dist/` is gitignored.
+`build.sh` uses `go` from `PATH`, else `~/.local/go/bin/go`, else whatever `GO=` names. The version it stamps in (`lens-dump --version`) is `VERSION=` if set, else
+`git describe --tags --always --dirty`. `dist/` is gitignored.
+
+**Releases:** pushing a tag that starts with `v` (`git tag v1.0.0 && git push origin v1.0.0`) runs
+`.forgejo/workflows/release.yml` on the Forgejo instance: it runs the tests, builds the three binaries and
+publishes them with a `SHA256SUMS` file as the release of that tag; `--version` prints the tag. It needs a Forgejo Actions runner; the
+workflow asks for the label `docker`. Push the tag rather than creating the release in the web UI first: the
+workflow creates the release itself and fails if one with that tag already exists.
 
 ## Credentials
 
@@ -45,6 +52,7 @@ The binary is not code-signed, so Windows SmartScreen may warn the first time: *
 | `--allow-count-mismatch` | see *First run*: continue past a device-count disagreement, marking Devices incomplete |
 | `--no-browser` | do not open a browser, only print the URL (for a remote shell, or if opening fails) |
 | `--migration FILE` | where the migration ticks are kept; see *Marking records for a migration* |
+| `--version` | print the version (the release tag) and exit |
 | `FILE` (no flag) | the same as `--snapshot FILE`: on Windows, drop a snapshot file on the exe to open it |
 
 The URL is always printed. It is only reachable from your own machine, and only with the token in it.

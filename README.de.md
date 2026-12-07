@@ -12,7 +12,14 @@ Go 1.27 oder neuer. Mehr braucht es nicht: Die Windows- und macOS-Programme werd
 
     ./build.sh      # → dist/lens-dump-windows-amd64.exe, dist/lens-dump-linux-amd64, dist/lens-dump-darwin-arm64
 
-`build.sh` nimmt `go` aus dem `PATH`, sonst `~/.local/go/bin/go`, sonst das, was in `GO=` steht. `dist/` ist in `.gitignore` eingetragen.
+`build.sh` nimmt `go` aus dem `PATH`, sonst `~/.local/go/bin/go`, sonst das, was in `GO=` steht. Als Version (`lens-dump --version`) trägt es `VERSION=` ein, wenn gesetzt, sonst
+`git describe --tags --always --dirty`. `dist/` ist in `.gitignore` eingetragen.
+
+**Releases:** Ein gepushter Tag, der mit `v` beginnt (`git tag v1.0.0 && git push origin v1.0.0`), startet
+`.forgejo/workflows/release.yml` auf der Forgejo-Instanz: Es lässt die Tests laufen, baut die drei Programme und
+veröffentlicht sie mit einer `SHA256SUMS`-Datei als Release dieses Tags; `--version` gibt dann den Tag aus. Dafür braucht es einen Forgejo-Actions-Runner;
+der Workflow verlangt das Label `docker`. Push den Tag, statt das Release vorher in der Weboberfläche anzulegen: Der
+Workflow legt das Release selbst an und schlägt fehl, wenn es zu dem Tag schon eins gibt.
 
 ## Zugangsdaten
 
@@ -45,6 +52,7 @@ Das Programm ist nicht signiert, daher kann Windows SmartScreen beim ersten Mal 
 | `--allow-count-mismatch` | siehe *Erster Lauf*: bei abweichender Geräteanzahl weitermachen und Geräte als unvollständig markieren |
 | `--no-browser` | keinen Browser öffnen, nur die URL ausgeben (für eine Remote-Shell oder wenn das Öffnen nicht klappt) |
 | `--migration DATEI` | wo die Migrationshaken gespeichert werden; siehe *Datensätze für eine Migration markieren* |
+| `--version` | die Version (den Release-Tag) ausgeben und beenden |
 | `DATEI` (ohne Option) | dasselbe wie `--snapshot DATEI`: unter Windows eine Snapshot-Datei auf die exe ziehen, um sie zu öffnen |
 
 Die URL wird immer ausgegeben. Sie ist nur vom eigenen Rechner aus erreichbar und nur mit dem Token darin.

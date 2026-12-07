@@ -17,6 +17,9 @@ import (
 	"runtime"
 )
 
+// version is set by build.sh from the git tag (-ldflags "-X main.version=v1.2.3").
+var version = "dev"
+
 func main() {
 	code := run(os.Args[1:], os.Stdout, os.Stderr)
 	if code != 0 && runtime.GOOS == "windows" {
@@ -44,6 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	allowMismatch := fs.Bool("allow-count-mismatch", false,
 		"carry on when tenant.deviceCount differs from deviceSearch's totalCount (or the latter is null), marking devices incomplete with '?' instead of aborting")
 	noBrowser := fs.Bool("no-browser", false, "do not open a browser: print the URL only")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	migration := fs.String("migration", "",
 		"ticks file for the migration list; by default the saved or opened snapshot file, else migration.json beside the executable")
 	// Flags may come before or after a file name: parse, take one positional, parse the rest.
@@ -62,6 +66,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "lens-dump: %v (see --help)\n", err)
 		return 2
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, "lens-dump", version)
+		return 0
 	}
 	// One file name is a snapshot to open: that is how Windows passes a file dropped on the exe.
 	switch {

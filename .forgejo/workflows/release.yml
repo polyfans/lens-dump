@@ -1,0 +1,23 @@
+# Every pushed tag that starts with v (git tag v1.0.0 && git push origin v1.0.0) gets a release of the same name,
+# carrying the three binaries from build.sh (lens-dump --version prints the tag) and their SHA256SUMS. The tests must pass first.
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  release:
+    runs-on: docker # the default forgejo-runner label; change it to your runner's label
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - run: ./build.sh
+        env:
+          VERSION: ${{ forge.ref_name }}
+      - run: mkdir dist/release && mv dist/lens-dump-* dist/release/ && cd dist/release && sha256sum * > SHA256SUMS
+      - uses: actions/forgejo-release@v2.13.4
+        with:
+          direction: upload
+          release-dir: dist/release

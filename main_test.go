@@ -67,11 +67,23 @@ func failsCleanly(t *testing.T, args ...string) string {
 	return errText
 }
 
+// Release builds set version from the tag (build.sh, -X main.version=...).
+func TestVersionFlagPrintsTheVersionAndStops(t *testing.T) {
+	recordServe(t)
+	old := version
+	version = "v9.9.9"
+	t.Cleanup(func() { version = old })
+	code, out, e := runMain("--version")
+	if code != 0 || out != "lens-dump v9.9.9\n" || e != "" {
+		t.Fatalf("%d %q %q", code, out, e)
+	}
+}
+
 func TestEveryFlagIsExplainedInHelp(t *testing.T) {
 	code, out, _ := runMain("--help")
 	eq(t, code, 0)
 	text := strings.Join(strings.Fields(out), " ")
-	for _, phrase := range []string{"kept in memory only", "instead of fetching", "whole inventory", "marking devices incomplete", "print the URL only"} {
+	for _, phrase := range []string{"kept in memory only", "instead of fetching", "whole inventory", "marking devices incomplete", "print the URL only", "print the version"} {
 		if !strings.Contains(text, phrase) {
 			t.Error("help lacks", phrase)
 		}
