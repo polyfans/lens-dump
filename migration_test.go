@@ -30,6 +30,7 @@ func TestADeviceBringsWhatItNeedsAndThePoliciesOnIt(t *testing.T) {
 		"Policy:pol-1":        "applies to Device-42",
 		"Policy:pol-site":     "applies to Berlin HQ",
 		"Policy:pol-group":    "applies to Meeting rooms",
+		"Policy:ugp-bt":       "applies to Admins", // a BT700 whose user is in Admins
 	})
 }
 
@@ -50,6 +51,49 @@ func TestAFamilyPolicyDoesNotFanOut(t *testing.T) {
 	if _, ok := w["Device:dev-2"]; ok {
 		t.Fatal("the family policy pulled in another device")
 	}
+}
+
+// Site and group policies are mostly per model or per family (live 2026-12-13: "Studio X52 Site(…) Settings
+// Policy" carries deviceModel "Studio X52"; FAMILY_SITE/FAMILY_GROUP ones a policyFamilyId). A device brings only
+// those that fit it, or a TC10 at the X52's site would bring the X52's settings. A ticked site or group brings all.
+func TestASiteOrGroupPolicyForAnotherModelOrFamilyStaysBehind(t *testing.T) {
+	g := policyGraph(t, `[
+		{"policyId": "s-own", "name": "s-own", "policyDeploymentScope": "SITE", "siteId": "site-a", "deviceModel": "BT700"},
+		{"policyId": "s-all", "name": "s-all", "policyDeploymentScope": "SITE", "siteId": "site-a"},
+		{"policyId": "s-x52", "name": "s-x52", "policyDeploymentScope": "SITE", "siteId": "site-a", "deviceModel": "Studio X52"},
+		{"policyId": "fs-own", "name": "fs-own", "policyDeploymentScope": "FAMILY_SITE", "siteId": "site-a", "deviceModel": "", "policyFamilyId": "BT Adapter Group"},
+		{"policyId": "fs-avp", "name": "fs-avp", "policyDeploymentScope": "FAMILY_SITE", "siteId": "site-a", "policyFamilyId": "Android Video Platform Group"},
+		{"policyId": "g-x52", "name": "g-x52", "policyDeploymentScope": "GROUP", "groupId": "group-1", "deviceModel": "Studio X52"},
+		{"policyId": "fg-avp", "name": "fg-avp", "policyDeploymentScope": "FAMILY_GROUP", "groupId": "group-1", "policyFamilyId": "Android Video Platform Group"}]`, "")
+	got := func(sel string) []string {
+		var ps []string
+		for _, x := range g.MigrationSet([]string{sel}) {
+			if x.Type == "Policy" {
+				ps = append(ps, x.ID+": "+x.Why)
+			}
+		}
+		return ps
+	}
+	eq(t, got("Device:dev-1"), []string{"s-own: applies to Berlin HQ", "s-all: applies to Berlin HQ", "fs-own: applies to Berlin HQ", "ugp-bt: applies to Admins"})
+	eq(t, got("Site:site-a"), []string{"s-own: applies to Berlin HQ", "s-all: applies to Berlin HQ", "s-x52: applies to Berlin HQ", "fs-own: applies to Berlin HQ", "fs-avp: applies to Berlin HQ"})
+	eq(t, got("DeviceGroup:group-1"), []string{"g-x52: applies to Meeting rooms", "fg-avp: applies to Meeting rooms"})
+}
+
+// A device brings the policies of its user's user groups like those of its site: only the ones for its model.
+func TestAUserGroupPolicyForAnotherModelStaysBehind(t *testing.T) {
+	g2 := mustGraph(t, edited(t, "set", "policies", `[]`, "add", "devices", `[{"id": "dev-x", "name": "dev-x", "hardwareModel": "Studio X52"}]`, // a model the tenant knows
+		"set", "user_groups", `[{"id": "ugrp-1", "name": "Admins", "policies": [
+			{"id": "u-bt", "name": "BT700 Device User Group(Admins) Update Policy", "type": "user_group"},
+			{"id": "u-x52", "name": "Studio X52 Device User Group(Admins) Settings Policy", "type": "user_group"},
+			{"id": "u-any", "name": "Everything for Admins", "type": "user_group"}]}]`))
+	var ps []string
+	for _, x := range g2.MigrationSet([]string{"Device:dev-1"}) {
+		if x.Type == "Policy" {
+			ps = append(ps, x.ID+": "+x.Why)
+		}
+	}
+	eq(t, ps, []string{"u-bt: applies to Admins", "u-any: applies to Admins"})
+	eq(t, len(g2.MigrationSet([]string{"UserGroup:ugrp-1"})), 4) // a ticked user group brings all three
 }
 
 func TestMissingKeysStayAndAreMarked(t *testing.T) {

@@ -57,6 +57,24 @@ Das Programm ist nicht signiert, daher kann Windows SmartScreen beim ersten Mal 
 
 Die URL wird immer ausgegeben. Sie ist nur vom eigenen Rechner aus erreichbar und nur mit dem Token darin.
 
+Der Baum gliedert Geräte nach Familie, dann Modell. Policies gliedert er danach, wo sie zugewiesen sind, dann nach der Gerätefamilie (`policyFamilyId`) und dem Modell (`deviceModel`), für die sie gelten:
+
+| Gruppe | `policyDeploymentScope` |
+|--------|-------------------------|
+| TENANT | `GLOBAL`, `DEVICE_MODEL`, `FAMILY_MODEL` |
+| DEVICE GROUP | `GROUP`, `FAMILY_GROUP` |
+| SITE | `SITE`, `FAMILY_SITE` |
+| DEVICE USER GROUP | keiner: Diese kommen aus `userGroupsForTenant.policies` (`type: user_group`), siehe unten |
+| INDIVIDUAL DEVICE | `DEVICE` |
+
+Jeder andere Scope erscheint unter seinem eigenen Namen, nach diesen Gruppen. Die Policies einer Benutzergruppe liefert
+`getPolicies` nicht; sie kommen mit der Benutzergruppe und haben nur `id`, `name`, `type` und `priority` (live geprüft
+am 2026-12-13; `getPolicyById` hätte mehr, verweigert aber einem API-Client den Zugriff). Ihr Modell wird aus dem Namen
+gelesen: das längste Modell des Tenants, mit dem der Name beginnt ("BT700 Device User Group(usr_grp2) Update Policy" →
+BT700). Eine umbenannte landet unter "(any model)".
+
+Eine Policy, die keine Familie nennt, bekommt sie von ihrem Gerät, sonst von den Geräten ihres Modells im Tenant; "(family unknown)" heißt, dass kein Gerät dieses Modells im Tenant ist. "(any family)" und "(any model)" enthalten die Policies, die keins von beiden nennen, etwa eine Familien-Policy (jedes Modell der Familie). Unbekanntes steht am Ende.
+
 Auf der Seite: Einen Datensatz anklicken (im Baum oder in einer der beiden Listen rechts), um ihn auszuwählen. Dann sind im Baum die Datensätze markiert, die er **braucht** (`▲`), und die, die **ihn brauchen** (`▼` direkt, `▽` indirekt). "used by" zeigt die direkten Datensätze, für den Rest gibt es den Link "… N more (expand)". `/` springt in den Namensfilter, Esc leert ihn. Für neue Daten das Programm schließen und neu starten.
 
 ## Datensätze für eine Migration markieren
@@ -68,7 +86,10 @@ dieser Haken gesetzt ist:
 - alles, was er **braucht**, bis ganz nach unten: Ein Gerät bringt seinen Standort, Raum, seine Tags, Gerätegruppen,
   seinen Benutzer (und dessen Gruppen) und das Gerät mit, in dem es steckt;
 - jede **Policy, die gilt** für ihn oder für einen dieser Datensätze: die eigenen Policies des Geräts, seine Modell- und
-  Familien-Policies, die Policies seines Standorts und seiner Gerätegruppen. Ein Gerät soll sich nach einer Migration
+  Familien-Policies, die Policies seines Standorts, seiner Gerätegruppen und der Benutzergruppen seines Benutzers. Von
+  diesen bringt ein Gerät nur die für sein Modell oder seine Familie (`policyFamilyId`) mit,
+  oder solche ohne beides: Ein TC10 bringt nicht die Studio-X52-Einstellungen des Standorts mit, den es mit ihr teilt.
+  Ein abgehakter Standort, eine abgehakte Geräte- oder Benutzergruppe bringt alle ihre Policies mit. Ein Gerät soll sich nach einer Migration
   genauso verhalten wie vorher;
 - jede **Ressourcendatei**, die diese Policies verwenden (ein Hintergrundbild, eine Konfigurationsdatei): Wie eine
   Policy mit einer Datei verknüpft wird, steht unter *Erster Lauf*.
@@ -84,7 +105,7 @@ nachweisen (siehe *Erster Lauf*), daher steht über dem Baum "may be incomplete"
 Standort oder eine Gerätegruppe enthält. Mit der Maus über einem ausgegrauten Kästchen, oder nach Auswahl des
 Datensatzes, steht, warum er dabei ist ("needed by …", "applies to …").
 
-Jede Gruppe im Baum (ein Typ, eine Gerätefamilie, ein Modell) hat ebenfalls ein Kästchen: Es hakt alles darunter ab,
+Jede Gruppe im Baum (ein Typ, eine Gerätefamilie oder ein Modell, eine Policy-Gruppe, -Familie oder -Modell) hat ebenfalls ein Kästchen: Es hakt alles darunter ab,
 was noch nicht dabei ist, oder, wenn alles dabei ist, nimmt es die Haken darunter wieder heraus (Datensätze, die ein
 anderer Haken mitzieht, bleiben). Es ist halb abgehakt, wenn nur ein Teil der Gruppe dabei ist, und die Gruppe zeigt,
 wie viele ihrer Datensätze in der Migration sind ("· 3 in migration"). Solange ein Filter eingegeben ist, wirkt ein
@@ -122,7 +143,7 @@ Vor dem ersten Live-Lauf lesen; jeder Punkt ist eine Art, wie ein erster Lauf sc
 - **Bricht der erste Lauf mit `fetch failed: devices: deviceSearch returned an error field (empty string)` ab**, füllt der Server `deviceSearch.error` auch bei Erfolg. Jeder `error`-Wert ungleich null gilt absichtlich als fehlgeschlagene Seite, weil sich eine unvollständige Seite nicht von einer vollständigen unterscheiden lässt. Macht der Server das so, `devicePages` in `fetch.go` so lockern, dass nur ein nicht leerer Wert abbricht.
 - **Policies sind angenommen, nicht nachgewiesen.** `getPolicies` lehnt `tenantId` allein ab und beantwortet pro Aufruf genau einen `policyScope`, daher wird es für jeden der neun `PolicyDeploymentScope`-Werte einmal aufgerufen (`PolicyScopes` in `fetch.go`, Stand 2026-12-03; ein serverseitig neu hinzugekommener Scope würde nicht geladen). Kein Aufruf bietet Seitenweises Laden, daher werden Policies immer als `?` angezeigt. Ein "used by"-Ergebnis trägt den Hinweis "may be incomplete", wenn es einen Datensatz eines unvollständigen Typs enthält, oder wenn der ausgewählte Datensatz oder ein erreichter Datensatz von einem Typ ist, auf den ein unvollständiger Typ zeigen könnte: Solange Policies unbewiesen sind, ist das jedes Gerät und jeder Standort, also trägt auch ein Raum, dessen Geräte keine Policy haben, den Hinweis (eine nicht gelieferte Policy könnte eines davon betreffen). Ein Ergebnis, das kein unvollständiger Typ erreichen kann, etwa ein leerer Raum, ein Tag oder eine Policy, trägt keinen Hinweis.
 - **Modell- und Familien-Policies werden über Namen verknüpft, nicht über IDs.** Sie haben keine `deviceId`/`siteId`. Eine `DEVICE_MODEL`-Policy verknüpft jedes Gerät, dessen `hardwareModel` ihrem `deviceModel` entspricht ("Edge E450"); eine `FAMILY_MODEL`-Policy verknüpft jedes Gerät, dessen `model.hardwareFamily.policyFamilyId` ihrer `policyFamilyId` entspricht ("Android Video Platform Group" umfasst Studio X32 und X52). Nur bei exakter Übereinstimmung und nur unter diesem Scope: Eine `DEVICE`-Policy trägt ebenfalls das Modell ihres Geräts und darf nicht auf alle Geräte dieses Modells ausstrahlen. Der Anzeigename der Familie (`hardwareFamily`, "Studio X Family Small") ist eine andere Einteilung und passt nicht, und `deviceModelUuid` passte zu keiner `model.id` (live geprüft am 2026-12-03). Eine Policy für ein Modell, das kein Gerät hat, etwa G7500, verknüpft nichts. `FAMILY_SITE`-, `FAMILY_GROUP`- und `GROUP`-Policies werden nicht über Familie oder Gruppe zugeordnet (auf dem geprüften Tenant gab es keine); eine `FAMILY_SITE`-Policy verknüpft ihren Standort trotzdem über `siteId`.
-- **Gerätegruppen, Benutzer und Benutzergruppen.** Ein Gerät verweist auf seine Gerätegruppen (`Device.groupMembership`) und seinen Benutzer (`Device.user`); eine `GROUP`/`FAMILY_GROUP`-Policy verweist auf ihre Gerätegruppe (`Policy.groupId`); ein Benutzer verweist auf seine Benutzergruppen (`User.groups`). Gerätegruppen werden seitenweise geladen und sind nachweislich vollständig. Benutzer erscheinen als `?`, außer `tenant.users` liefert genau `tenant.memberCount` Benutzer: Auf dem geprüften Tenant (2026-12-03) kamen 2 von 4, und das Laden läuft weiter, statt abzubrechen. Benutzergruppen kommen aus `userGroupsForTenant`, das kein seitenweises Laden bietet, daher sind sie wie Policies immer `?`. Die eigenen `policies` einer Benutzergruppe werden nicht geladen.
+- **Gerätegruppen, Benutzer und Benutzergruppen.** Ein Gerät verweist auf seine Gerätegruppen (`Device.groupMembership`) und seinen Benutzer (`Device.user`); eine `GROUP`/`FAMILY_GROUP`-Policy verweist auf ihre Gerätegruppe (`Policy.groupId`); ein Benutzer verweist auf seine Benutzergruppen (`User.groups`). Gerätegruppen werden seitenweise geladen und sind nachweislich vollständig. Benutzer erscheinen als `?`, außer `tenant.users` liefert genau `tenant.memberCount` Benutzer: Auf dem geprüften Tenant (2026-12-03) kamen 2 von 4, und das Laden läuft weiter, statt abzubrechen. Benutzergruppen kommen aus `userGroupsForTenant`, das kein seitenweises Laden bietet, daher sind sie wie Policies immer `?`. Die `policies` einer Benutzergruppe werden mit ihr geladen und werden zu Policy-Datensätzen, die für die Benutzergruppe gelten (*DEVICE USER GROUP* oben).
 - **Ressourcendateien** sind die Dateien auf der Ressourcen-Seite von Lens (Namen, Größen, wer sie wann hochgeladen hat; nie ihr Inhalt), gelesen mit `getAllResourceFiles`. Das blättert per Offset und meldet eine Gesamtzahl, daher ist die Liste nachweislich vollständig, wenn die Zeilen sie ergeben. Eine Policy wird mit einer Datei verknüpft, wenn eine ihrer Einstellungen (`Policy.configurationAttributes`, auch innerhalb von Listen- und Tabellenwerten) den Dateinamen enthält, allein oder als letzten Teil eines Pfads oder einer URL; ein längerer Name, der nur gleich endet, zählt nicht. Diese Regel ist **angenommen, nicht beobachtet**: Auf dem geprüften Tenant (2026-12-04) verwendete keine Policy eine Datei. Die Werte der Einstellungen werden **nicht gespeichert**: Sie können Passwörter und Schlüssel enthalten, und ein Snapshot wird an andere weitergegeben. Jede Einstellung behält ihren Namen und einen Wert nur als Namen der Ressourcendatei, auf die er verweist; alles andere wird weggelassen, ebenso jede Liste, die dadurch leer wird (auch wenn ein älterer Snapshot mit Werten geöffnet wird). Zeigt eine Policy, die eine Datei verwendet, keine Verknüpfung, sieh in Lens nach, wie diese Einstellung die Datei benennt, und passe `namesFile` in `model.go` an. Eine Datei, die nur außerhalb von Policies verwendet wird (direkt auf ein Gerät angewendet), zeigt keine Verknüpfung, weil die API das nicht angibt.
 - **`--save-snapshot` schreibt das gesamte Inventar des Tenants.** Die Datei wird nur für dich lesbar angelegt (unter Windows gelten die Rechte des Ordners); trotzdem `*.snapshot.json` nennen (schon in `.gitignore` eingetragen).
 

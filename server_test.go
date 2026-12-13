@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,19 +26,27 @@ type viewRow struct {
 	Key, Name string
 	Synthetic bool
 }
-type viewModel struct {
+type viewGroup struct {
 	Header string
 	Rows   []viewRow
+	Groups []viewGroup
 }
-type viewFamily struct {
-	Header string
-	Models []viewModel
+
+// viewPaths flattens view groups to "header / header / …: key" lines, in tree order.
+func viewPaths(gs []viewGroup, prefix string) []string {
+	var out []string
+	for _, g := range gs {
+		if g.Groups == nil {
+			for _, r := range g.Rows {
+				out = append(out, prefix+g.Header+": "+r.Key)
+			}
+			continue
+		}
+		out = append(out, viewPaths(g.Groups, prefix+g.Header+" / ")...)
+	}
+	return out
 }
-type viewGroup struct {
-	Header   string
-	Rows     []viewRow
-	Families []viewFamily
-}
+
 type viewResp struct {
 	TenantLine, Legend string
 	Groups             []viewGroup
@@ -118,28 +127,26 @@ func TestViewMatchesTheFixture(t *testing.T) {
 	getJSON(t, testHandler(t, g), "/tok/api/view", &v)
 	eq(t, v.TenantLine, TenantLine(g.Tenant, g.Counts(), g.IncompleteTypes()))
 	eq(t, v.Legend, Legend)
-	eq(t, headers(v), []string{"Sites (2)", "Rooms (3)", "Tags (2)", "Devices (7)", "Policies (3?)", "Device groups (1)", "Users (1?)", "User groups (1?)", "Resource files (1)"})
+	eq(t, headers(v), []string{"Sites (2)", "Rooms (3)", "Tags (2)", "Devices (7)", "Policies (4?)", "Device groups (1)", "Users (1?)", "User groups (1?)", "Resource files (1)"})
 	eq(t, v.Groups[0].Rows, []viewRow{{"Site:site-b", "Aachen Lab", false}, {"Site:site-a", "Berlin HQ", false}}) // by name
-	var bt *viewFamily
-	for i, f := range v.Groups[3].Families {
-		if f.Header == "BT Adapter Family (1)" {
-			bt = &v.Groups[3].Families[i]
-		}
+	if !slices.Contains(viewPaths(v.Groups[3:4], ""), "Devices (7) / BT Adapter Family (1) / BT700 (1): Device:dev-1") || v.Groups[3].Rows != nil {
+		t.Fatalf("devices must come as family / model groups only: %+v", v.Groups[3])
 	}
-	if bt == nil || len(bt.Models) != 1 || bt.Models[0].Header != "BT700 (1)" || bt.Models[0].Rows[0].Key != "Device:dev-1" {
-		t.Fatalf("%+v", v.Groups[3])
-	}
-	if v.Groups[3].Rows != nil {
-		t.Fatal("devices must come as families only")
-	}
+	// Policies: where they are assigned, then device family, then model.
+	eq(t, viewPaths(v.Groups[4:5], ""), []string{
+		"Policies (4?) / DEVICE GROUP (1) / (any family) (1) / (any model) (1): Policy:pol-group",
+		"Policies (4?) / SITE (1) / (any family) (1) / (any model) (1): Policy:pol-site",
+		"Policies (4?) / DEVICE USER GROUP (1) / BT Adapter Group (1) / BT700 (1): Policy:ugp-bt",
+		"Policies (4?) / INDIVIDUAL DEVICE (1) / BT Adapter Group (1) / BT700 (1): Policy:pol-1",
+	})
 }
 
 func TestViewFilterKeepsIncompleteMarks(t *testing.T) {
 	var v viewResp
 	getJSON(t, fixtureHandler(t), "/tok/api/view?filter=POL-1", &v) // case-insensitive
 	eq(t, headers(v), []string{"Sites (0)", "Rooms (0)", "Tags (0)", "Devices (0)", "Policies (1?)", "Device groups (0)", "Users (0?)", "User groups (0?)", "Resource files (0)"})
-	eq(t, len(v.Groups[3].Families), 0)
-	eq(t, v.Groups[4].Rows[0].Key, "Policy:pol-1")
+	eq(t, len(v.Groups[3].Groups), 0)
+	eq(t, viewPaths(v.Groups[4].Groups, ""), []string{"INDIVIDUAL DEVICE (1) / BT Adapter Group (1) / BT700 (1): Policy:pol-1"})
 }
 
 func TestRecordCarriesMarksDetailAndBothCascades(t *testing.T) {
@@ -223,11 +230,11 @@ func TestPageNeverWritesDataAsHTML(t *testing.T) {
 	}
 }
 
-// The page tells a Devices group from the others by "families" being an array; an empty filter result must keep
+// The page tells a nested group (Devices, Policies) from the others by "groups" being an array; an empty filter result must keep
 // both arrays, or the page throws on the missing one.
 func TestEmptyGroupsStillCarryTheirArrays(t *testing.T) {
 	body := get(t, fixtureHandler(t), host, "/tok/api/view?filter=zzz").Body.String()
-	for _, want := range []string{`{"header":"Sites (0)","rows":[],"families":null}`, `{"header":"Devices (0)","rows":null,"families":[]}`} {
+	for _, want := range []string{`{"header":"Sites (0)","rows":[],"groups":null}`, `{"header":"Devices (0)","rows":null,"groups":[]}`, `{"header":"Policies (0?)","rows":null,"groups":[]}`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %s in %s", want, body)
 		}
@@ -401,5 +408,13 @@ func TestPageHasGroupBoxesCountsAndUntickAll(t *testing.T) {
 		if !strings.Contains(p, want) {
 			t.Error("page lacks", want)
 		}
+	}
+}
+
+// The view nests groups to any depth (Policies: level / family / model): the page must render them recursively.
+func TestPageRendersNestedGroupsToAnyDepth(t *testing.T) {
+	p := page(t)
+	if !strings.Contains(p, "g.groups.flatMap(allKeys)") || !strings.Contains(p, "build(s)") || strings.Contains(p, "families") {
+		t.Error("page does not render view groups recursively")
 	}
 }

@@ -125,7 +125,7 @@ func TestTenantLine(t *testing.T) {
 	}
 	g := fixtureGraph(t)
 	eq(t, TenantLine(g.Tenant, g.Counts(), g.IncompleteTypes()),
-		"Tenant: Fixture Tenant (tenant-1) — 7 devices · 2 sites · 3 rooms · 2 tags · 3? policies · 1 device groups · 1? users · 1? user groups · 1 resource files")
+		"Tenant: Fixture Tenant (tenant-1) — 7 devices · 2 sites · 3 rooms · 2 tags · 4? policies · 1 device groups · 1? users · 1? user groups · 1 resource files")
 	if !strings.Contains(TenantLine(Obj{}, g.Counts(), set()), "Tenant: ? (?)") {
 		t.Fatal("invented a tenant name")
 	}
@@ -229,6 +229,22 @@ func recs(t *testing.T, js string) (map[string]*Record, []string) {
 	return out, keys
 }
 
+// paths flattens a tree to "group / group / …: key" lines, in tree order.
+func paths(ts []Tree, prefix string) []string {
+	var out []string
+	for _, t := range ts {
+		p := prefix + t.Name
+		if t.Sub == nil {
+			for _, k := range t.Keys {
+				out = append(out, p+": "+k)
+			}
+			continue
+		}
+		out = append(out, paths(t.Sub, p+" / ")...)
+	}
+	return out
+}
+
 func TestDeviceGroupsNestFamilyThenModelWithTheUnknownLast(t *testing.T) {
 	r, keys := recs(t, `[{"id": "a", "hardwareFamily": "Studio X Family Small", "hardwareModel": "Studio X32"},
 		{"id": "b", "hardwareFamily": "BT Adapter Family", "hardwareModel": "BT700"},
@@ -236,11 +252,48 @@ func TestDeviceGroupsNestFamilyThenModelWithTheUnknownLast(t *testing.T) {
 		{"id": "d", "hardwareFamily": null, "hardwareModel": "HP LD5512"},
 		{"id": "e"},
 		{"id": "f", "hardwareFamily": "Studio X Family Small", "hardwareModel": null}]`)
-	eq(t, DeviceGroups(r, keys), []FamilyGroup{
-		{"BT Adapter Family", 2, []ModelGroup{{"BT700", []string{"Device:b", "Device:c"}}}},
-		{"Studio X Family Small", 2, []ModelGroup{{"Studio X32", []string{"Device:a"}}, {"(no model)", []string{"Device:f"}}}},
-		{"(no family)", 2, []ModelGroup{{"HP LD5512", []string{"Device:d"}}, {"(no model)", []string{"Device:e"}}}},
+	eq(t, paths(DeviceGroups(r, keys), ""), []string{
+		"BT Adapter Family / BT700: Device:b", "BT Adapter Family / BT700: Device:c",
+		"Studio X Family Small / Studio X32: Device:a", "Studio X Family Small / (no model): Device:f",
+		"(no family) / HP LD5512: Device:d", "(no family) / (no model): Device:e",
 	})
-	r, _ = recs(t, `[{"id": "a", "hardwareFamily": "F1", "hardwareModel": "M1"}, {"id": "b", "hardwareFamily": "F2", "hardwareModel": "M2"}]`)
-	eq(t, DeviceGroups(r, []string{"Device:b"}), []FamilyGroup{{"F2", 1, []ModelGroup{{"M2", []string{"Device:b"}}}}})
+	eq(t, DeviceGroups(r, []string{"Device:b"}), []Tree{{"BT Adapter Family", []string{"Device:b"}, []Tree{{"BT700", []string{"Device:b"}, nil}}}})
+}
+
+// Policies: where they are assigned, in the order given (live tenant 2026-12-13), then the device family and model
+// they are for. A model policy's family is that of the tenant's devices of the model; a device policy's family and
+// model are its device's.
+func TestPolicyGroupsNestLevelThenFamilyThenModel(t *testing.T) {
+	g := policyGraph(t, `[
+		{"policyId": "pd", "policyDeploymentScope": "DEVICE", "deviceId": "dev-1"},
+		{"policyId": "pgr", "policyDeploymentScope": "GROUP", "groupId": "group-1", "deviceModel": "BT700"},
+		{"policyId": "pfs", "policyDeploymentScope": "FAMILY_SITE", "siteId": "site-a", "policyFamilyId": "Studio V Group", "deviceModel": ""},
+		{"policyId": "ps", "policyDeploymentScope": "SITE", "siteId": "site-a", "deviceModel": "BT700"},
+		{"policyId": "pfg", "policyDeploymentScope": "FAMILY_GROUP", "groupId": "group-1", "policyFamilyId": "BT Adapter Group"},
+		{"policyId": "pg", "policyDeploymentScope": "GLOBAL"},
+		{"policyId": "p7", "policyDeploymentScope": "DEVICE_MODEL", "deviceModel": "G7500"},
+		{"policyId": "pm", "policyDeploymentScope": "DEVICE_MODEL", "deviceModel": "BT700"},
+		{"policyId": "pf", "policyDeploymentScope": "FAMILY_MODEL", "policyFamilyId": "BT Adapter Group"},
+		{"policyId": "px", "policyDeploymentScope": "EXTERNAL_DEVICE"},
+		{"policyId": "pn"}]`, "")
+	var keys []string
+	for _, k := range g.Keys {
+		if g.Records[k].Type == "Policy" {
+			keys = append(keys, k)
+		}
+	}
+	eq(t, paths(PolicyGroups(g, keys), ""), []string{
+		"TENANT / BT Adapter Group / BT700: Policy:pm",
+		"TENANT / BT Adapter Group / (any model): Policy:pf",
+		"TENANT / (any family) / (any model): Policy:pg",
+		"TENANT / (family unknown) / G7500: Policy:p7",
+		"DEVICE GROUP / BT Adapter Group / BT700: Policy:pgr",
+		"DEVICE GROUP / BT Adapter Group / (any model): Policy:pfg",
+		"SITE / BT Adapter Group / BT700: Policy:ps",
+		"SITE / Studio V Group / (any model): Policy:pfs",
+		"DEVICE USER GROUP / BT Adapter Group / BT700: Policy:ugp-bt",
+		"INDIVIDUAL DEVICE / BT Adapter Group / BT700: Policy:pd",
+		"EXTERNAL_DEVICE / (any family) / (any model): Policy:px",
+		"(no scope) / (any family) / (any model): Policy:pn",
+	})
 }

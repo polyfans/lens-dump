@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -201,6 +202,30 @@ func (r edgeRule) ids(raw Obj) ([]string, error) {
 	return out, nil
 }
 
+// add makes raw a record of type typ, its id in field idf, and returns its key. One rule for null, missing and
+// duplicate ids: never let a record replace another. The first keeps the plain key (edges reference it); later
+// ones get "#2", "#3", ...
+func (g *Graph) add(typ string, raw Obj, idf string) string {
+	v, _ := raw.Get(idf)
+	rid := "<no id>" // Policy.policyId is nullable in the schema
+	if v != nil {
+		rid = idText(v)
+	}
+	base := rid
+	for n := 2; g.Records[Key(typ, rid)] != nil; n++ {
+		rid = fmt.Sprintf("%s#%d", base, n)
+	}
+	name := rid
+	if nv, _ := raw.Get("name"); truthy(nv) {
+		name = pyStr(nv)
+	}
+	k := Key(typ, rid)
+	g.Records[k] = &Record{rid, typ, name, raw}
+	g.Keys = append(g.Keys, k)
+	g.Deps[k], g.Rdeps[k] = []Edge{}, []Edge{}
+	return k
+}
+
 func BuildGraph(s *Snapshot) (*Graph, error) {
 	g := &Graph{Records: map[string]*Record{}, Deps: map[string][]Edge{}, Rdeps: map[string][]Edge{}}
 	for _, pt := range PluralToType {
@@ -209,34 +234,42 @@ func BuildGraph(s *Snapshot) (*Graph, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s is not a list", plural)
 		}
+		idf := IDField[typ]
+		if idf == "" {
+			idf = "id"
+		}
 		for _, row := range rows {
 			raw, ok := row.(Obj)
 			if !ok {
 				return nil, fmt.Errorf("a row in %s is not an object", plural)
 			}
-			idf := IDField[typ]
-			if idf == "" {
-				idf = "id"
+			g.add(typ, raw, idf)
+		}
+	}
+	// A user group's policies come only on it (live 2026-12-13: userGroupsForTenant.policies, type "user_group";
+	// getPolicies never returns them): each is a Policy of its own, applying to the user group that holds it.
+	for _, k := range slices.Clone(g.Keys) {
+		ug := g.Records[k]
+		if ug.Type != "UserGroup" {
+			continue
+		}
+		v, _ := ug.Raw.Get("policies")
+		if !truthy(v) {
+			continue
+		}
+		l, ok := v.([]any)
+		if !ok {
+			return nil, fmt.Errorf("UserGroup.policies is not a list")
+		}
+		for _, x := range l {
+			raw, ok := x.(Obj)
+			if !ok {
+				return nil, fmt.Errorf("a policy of user group %s is not an object", ug.ID)
 			}
-			v, _ := raw.Get(idf)
-			rid := "<no id>" // Policy.policyId is nullable in the schema
-			if v != nil {
-				rid = idText(v)
-			}
-			// One rule for null, missing and duplicate ids: never let a record replace another.
-			// The first keeps the plain key (edges reference it); later ones get "#2", "#3", ...
-			base := rid
-			for n := 2; g.Records[Key(typ, rid)] != nil; n++ {
-				rid = fmt.Sprintf("%s#%d", base, n)
-			}
-			name := rid
-			if nv, _ := raw.Get("name"); truthy(nv) {
-				name = pyStr(nv)
-			}
-			k := Key(typ, rid)
-			g.Records[k] = &Record{rid, typ, name, raw}
-			g.Keys = append(g.Keys, k)
-			g.Deps[k], g.Rdeps[k] = []Edge{}, []Edge{}
+			pk := g.add("Policy", raw, "id")
+			e := Edge{pk, k, "policies"}
+			g.Deps[pk] = append(g.Deps[pk], e)
+			g.Rdeps[k] = append(g.Rdeps[k], e)
 		}
 	}
 	for _, k := range g.Keys {

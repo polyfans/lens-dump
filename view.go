@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -15,7 +16,9 @@ var Plural = [][2]string{{"Site", "Sites"}, {"Room", "Rooms"}, {"Tag", "Tags"}, 
 // ▲ the selection NEEDS this record     ▼ this record NEEDS the selection
 const Legend = "● selection  ▲ selection needs this  ▼ this needs selection  ▽ indirectly  / filter"
 
-const NoFamily, NoModel = "(no family)", "(no model)"
+const NoFamily, NoModel, NoScope = "(no family)", "(no model)", "(no scope)"
+
+const AnyFamily, AnyModel, FamilyUnknown = "(any family)", "(any model)", "(family unknown)"
 
 func plural(typ string) string {
 	for _, p := range Plural {
@@ -128,7 +131,10 @@ func IsSynthetic(r *Record) bool {
 	if f == "" {
 		f = "id"
 	}
-	v, _ := r.Raw.Get(f)
+	v, ok := r.Raw.Get(f)
+	if !ok { // a user group's policy has "id", not "policyId"
+		v, _ = r.Raw.Get("id")
+	}
 	return v == nil || idText(v) != r.ID
 }
 
@@ -206,59 +212,178 @@ func DetailRows(r *Record, records map[string]*Record) [][2]string {
 	return rows
 }
 
-type ModelGroup struct {
-	Model string
-	Keys  []string
+// Tree is one group of the inventory tree: the keys under it, split further in Sub, or, at the bottom, not.
+type Tree struct {
+	Name string
+	Keys []string
+	Sub  []Tree
 }
 
-type FamilyGroup struct {
-	Family string
-	Count  int
-	Models []ModelGroup
-}
-
-// DeviceGroups nests device keys under hardwareFamily then hardwareModel: names sorted, the unknown bucket last
-// at each level, keys kept in the order given. Only keys are grouped, so a filtered-out family vanishes.
-func DeviceGroups(records map[string]*Record, keys []string) []FamilyGroup {
-	tree := map[string]map[string][]string{}
-	name := func(r *Record, field, none string) string {
-		if v, _ := r.Raw.Get(field); truthy(v) {
-			return pyStr(v)
-		}
-		return none
-	}
-	for _, k := range keys {
-		f, m := name(records[k], "hardwareFamily", NoFamily), name(records[k], "hardwareModel", NoModel)
-		if tree[f] == nil {
-			tree[f] = map[string][]string{}
-		}
-		tree[f][m] = append(tree[f][m], k)
-	}
-	sorted := func(names []string, none string) []string {
-		sort.Slice(names, func(i, j int) bool {
-			if (names[i] == none) != (names[j] == none) {
-				return names[j] == none
+// DeviceGroups nests device keys under hardwareFamily then hardwareModel.
+func DeviceGroups(records map[string]*Record, keys []string) []Tree {
+	field := func(f, none string) func(string) string {
+		return func(k string) string {
+			if v, _ := records[k].Raw.Get(f); truthy(v) {
+				return pyStr(v)
 			}
-			return names[i] < names[j]
-		})
-		return names
-	}
-	var out []FamilyGroup
-	var fams []string
-	for f := range tree {
-		fams = append(fams, f)
-	}
-	for _, f := range sorted(fams, NoFamily) {
-		var models []string
-		for m := range tree[f] {
-			models = append(models, m)
+			return none
 		}
-		fg := FamilyGroup{Family: f}
-		for _, m := range sorted(models, NoModel) {
-			fg.Models = append(fg.Models, ModelGroup{m, tree[f][m]})
-			fg.Count += len(tree[f][m])
+	}
+	return nest(keys, field("hardwareFamily", NoFamily), field("hardwareModel", NoModel))
+}
+
+// PolicyLevels are where a policy is assigned, in the order the tree shows them: by policyDeploymentScope, or for
+// a user group's policy (which has none) by its type. A scope not listed shows under its own name.
+var PolicyLevels = []struct{ Name, Scopes string }{
+	{"TENANT", "GLOBAL DEVICE_MODEL FAMILY_MODEL"},
+	{"DEVICE GROUP", "GROUP FAMILY_GROUP"},
+	{"SITE", "SITE FAMILY_SITE"},
+	{"DEVICE USER GROUP", "user_group"},
+	{"INDIVIDUAL DEVICE", "DEVICE"},
+}
+
+// text is a field as text, "" when null, missing or empty.
+func text(o Obj, f string) string {
+	if v, _ := o.Get(f); truthy(v) {
+		return pyStr(v)
+	}
+	return ""
+}
+
+// deviceFamily is a device's model's policyFamilyId, the family name policies use; "" if none.
+func deviceFamily(d *Record) string {
+	if v := policyFamily(d.Raw); truthy(v) {
+		return pyStr(v)
+	}
+	return ""
+}
+
+func (g *Graph) policyDevice(p *Record) *Record {
+	if id := text(p.Raw, "deviceId"); id != "" {
+		return g.Records[Key("Device", id)]
+	}
+	return nil
+}
+
+// PolicyModel is the device model a policy is for: its deviceModel, else its device's model. A user group's
+// policy names its model only in its name ("BT700 Device User Group(usr_grp2) Update Policy"): the longest model
+// of the tenant (a device's or a policy's) that the name starts with. "" if none.
+func (g *Graph) PolicyModel(p *Record) string {
+	if m := text(p.Raw, "deviceModel"); m != "" {
+		return m
+	}
+	if d := g.policyDevice(p); d != nil {
+		return text(d.Raw, "hardwareModel")
+	}
+	if text(p.Raw, "type") != "user_group" {
+		return ""
+	}
+	best := ""
+	for _, r := range g.Records {
+		m := map[string]string{"Device": "hardwareModel", "Policy": "deviceModel"}[r.Type]
+		if m = text(r.Raw, m); len(m) > len(best) && strings.HasPrefix(p.Name, m+" ") {
+			best = m
 		}
-		out = append(out, fg)
+	}
+	return best
+}
+
+// PolicyFamily is the device family a policy is for: its policyFamilyId, else its device's family, else that of
+// the tenant's devices of its model. "" if none.
+func (g *Graph) PolicyFamily(p *Record) string {
+	if f := text(p.Raw, "policyFamilyId"); f != "" {
+		return f
+	}
+	if d := g.policyDevice(p); d != nil && deviceFamily(d) != "" {
+		return deviceFamily(d)
+	}
+	m := g.PolicyModel(p)
+	if m == "" {
+		return ""
+	}
+	var devs []string
+	for k, r := range g.Records {
+		if r.Type == "Device" && text(r.Raw, "hardwareModel") == m && deviceFamily(r) != "" {
+			devs = append(devs, k)
+		}
+	}
+	if len(devs) == 0 {
+		return ""
+	}
+	return deviceFamily(g.Records[slices.Min(devs)]) // the same one every run
+}
+
+// PolicyGroups nests policy keys under where they are assigned (PolicyLevels), then the device family and model
+// they are for (PolicyFamily, PolicyModel).
+func PolicyGroups(g *Graph, keys []string) []Tree {
+	level := func(k string) string {
+		scope := text(g.Records[k].Raw, "policyDeploymentScope")
+		if scope == "" {
+			scope = text(g.Records[k].Raw, "type")
+		}
+		for _, l := range PolicyLevels {
+			if scope != "" && slices.Contains(strings.Fields(l.Scopes), scope) {
+				return l.Name
+			}
+		}
+		if scope == "" {
+			return NoScope
+		}
+		return scope
+	}
+	family := func(k string) string {
+		if f := g.PolicyFamily(g.Records[k]); f != "" {
+			return f
+		}
+		if g.PolicyModel(g.Records[k]) != "" {
+			return FamilyUnknown
+		}
+		return AnyFamily
+	}
+	model := func(k string) string {
+		if m := g.PolicyModel(g.Records[k]); m != "" {
+			return m
+		}
+		return AnyModel
+	}
+	return nest(keys, level, family, model)
+}
+
+// nest groups keys level by level, one label function per level. Names come in PolicyLevels order, then sorted,
+// with the "(…)" buckets last; keys keep the order given. Only keys are grouped, so no group is ever empty.
+func nest(keys []string, levels ...func(string) string) []Tree {
+	if len(levels) == 0 {
+		return nil
+	}
+	by := map[string][]string{}
+	var names []string
+	for _, k := range keys {
+		n := levels[0](k)
+		if by[n] == nil {
+			names = append(names, n)
+		}
+		by[n] = append(by[n], k)
+	}
+	rank := func(n string) int {
+		for i, l := range PolicyLevels {
+			if l.Name == n {
+				return i
+			}
+		}
+		if strings.HasPrefix(n, "(") {
+			return len(PolicyLevels) + 1
+		}
+		return len(PolicyLevels)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if ri, rj := rank(names[i]), rank(names[j]); ri != rj {
+			return ri < rj
+		}
+		return names[i] < names[j]
+	})
+	out := make([]Tree, 0, len(names))
+	for _, n := range names {
+		out = append(out, Tree{n, by[n], nest(by[n], levels[1:]...)})
 	}
 	return out
 }

@@ -114,7 +114,7 @@ func TestBuildGraphLoadsEveryRecordKeyedByTypeAndID(t *testing.T) {
 }
 
 func TestCountsReportsOneEntryPerType(t *testing.T) {
-	eq(t, fixtureGraph(t).Counts(), map[string]int{"Site": 2, "Room": 3, "Tag": 2, "Device": 7, "Policy": 3,
+	eq(t, fixtureGraph(t).Counts(), map[string]int{"Site": 2, "Room": 3, "Tag": 2, "Device": 7, "Policy": 4, // 3 + the user group's
 		"DeviceGroup": 1, "User": 1, "UserGroup": 1, "ResourceFile": 1})
 }
 
@@ -299,7 +299,7 @@ func TestFullEdgeSetMatchesTheFixture(t *testing.T) {
 		{"Room:room-unrelated", "Site:site-b", "site"}, {"Site:site-a", "Tag:tag-mtr", "tags"},
 		{"Policy:pol-1", "Device:dev-1", "deviceId"}, {"Policy:pol-site", "Site:site-a", "siteId"},
 		{"Policy:pol-group", "DeviceGroup:group-1", "groupId"}, {"Device:dev-1", "DeviceGroup:group-1", "groupMembership"},
-		{"Device:dev-1", "User:user-1", "user"}, {"User:user-1", "UserGroup:ugrp-1", "groups"},
+		{"Device:dev-1", "User:user-1", "user"}, {"User:user-1", "UserGroup:ugrp-1", "groups"}, {"Policy:ugp-bt", "UserGroup:ugrp-1", "policies"},
 	} {
 		want[Edge{e[0], e[1], e[2]}] = true
 	}
@@ -341,7 +341,7 @@ func TestNullAndMissingPolicyIDsDoNotOverwriteEachOther(t *testing.T) {
 	for _, js := range []string{`[{"policyId": null, "name": "first"}, {"policyId": null, "name": "second"}]`,
 		`[{"name": "first"}, {"name": "second"}]`} {
 		g2 := mustGraph(t, edited(t, "set", "policies", js))
-		eq(t, g2.Counts()["Policy"], 2)
+		eq(t, g2.Counts()["Policy"], 3) // and the user group's
 		eq(t, []string{g2.Records["Policy:<no id>"].Name, g2.Records["Policy:<no id>#2"].Name}, []string{"first", "second"})
 	}
 }
@@ -501,6 +501,26 @@ func dsts(es []Edge) map[string]string {
 		out[e.Dst] = e.Field
 	}
 	return out
+}
+
+// User group policies come only on the user group (live 2026-12-13: userGroupsForTenant.policies, type
+// "user_group", no model field; getPolicies never returns them). Each is a Policy applying to its user group.
+func TestAUserGroupsPoliciesArePolicyRecordsOnIt(t *testing.T) {
+	g := fixtureGraph(t)
+	p := g.Records["Policy:ugp-bt"]
+	if p == nil || p.Name != "BT700 Device User Group(Admins) Update Policy" {
+		t.Fatalf("%+v", p)
+	}
+	eq(t, g.Deps["Policy:ugp-bt"], []Edge{{"Policy:ugp-bt", "UserGroup:ugrp-1", "policies"}})
+	eq(t, g.Counts()["Policy"], 4)
+	if IsSynthetic(p) { // its own id is in "id", not "policyId": it can be ticked
+		t.Fatal("a user group policy counted as synthesised")
+	}
+	// Its model is only in its name: the longest model of the tenant the name starts with.
+	eq(t, g.PolicyModel(p), "BT700")
+	g2 := policyGraph(t, `[{"policyId": "pm", "policyDeploymentScope": "DEVICE_MODEL", "deviceModel": "BT7"}]`, "")
+	eq(t, g2.PolicyModel(g2.Records["Policy:ugp-bt"]), "BT700")
+	eq(t, g2.PolicyModel(&Record{"x", "Policy", "Headsets for Admins", Obj{{"name", "Headsets for Admins"}, {"type", "user_group"}}}), "")
 }
 
 func TestAModelPolicyLinksEveryDeviceOfThatModel(t *testing.T) {

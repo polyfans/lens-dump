@@ -187,7 +187,7 @@
       "deviceId": "dev-1",
       "siteId": null,
       "groupId": null,
-      "policyType": "SOFTWARE",
+      "policyType": "DEVICE_SW_UPDATE",
       "policyDeploymentScope": "DEVICE"
     },
     {
@@ -196,7 +196,7 @@
       "deviceId": null,
       "siteId": "site-a",
       "groupId": null,
-      "policyType": "SOFTWARE",
+      "policyType": "DEVICE_SETTINGS_UPDATE",
       "policyDeploymentScope": "SITE"
     },
     {
@@ -205,7 +205,7 @@
       "deviceId": null,
       "siteId": null,
       "groupId": "group-1",
-      "policyType": "SOFTWARE",
+      "policyType": "DEVICE_SW_UPDATE",
       "policyDeploymentScope": "GROUP"
     }
   ],
@@ -233,7 +233,15 @@
       "id": "ugrp-1",
       "name": "Admins",
       "description": null,
-      "source": "LENS"
+      "source": "LENS",
+      "policies": [
+        {
+          "id": "ugp-bt",
+          "name": "BT700 Device User Group(Admins) Update Policy",
+          "type": "user_group",
+          "priority": "0.3"
+        }
+      ]
     }
   ],
   "resource_files": [

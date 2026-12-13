@@ -269,29 +269,20 @@ async function loadView() {
   tree.replaceChildren();
   // Collapsed by default; while a filter is typed, open everything so the matches are visible.
   const open = $("filter").value !== "";
-  const keys = rows => rows.map(r => r.key);
-  for (const g of v.groups) {
-    const all = g.families ? g.families.flatMap(f => f.models.flatMap(m => keys(m.rows))) : keys(g.rows);
-    const d = group(g.header, open, all);
-    if (g.families) {
-      for (const f of g.families) {
-        const fd = group(f.header, open, f.models.flatMap(m => keys(m.rows)));
-        for (const m of f.models) {
-          const md = group(m.header, open, keys(m.rows));
-          const rows = el("div", "rows");
-          for (const r of m.rows) rows.append(rowButton(r));
-          md.append(rows);
-          fd.append(md);
-        }
-        d.append(fd);
-      }
+  // A group holds either rows or further groups (Devices: family / model; Policies: level / family / model).
+  const allKeys = g => g.groups ? g.groups.flatMap(allKeys) : g.rows.map(r => r.key);
+  const build = g => {
+    const d = group(g.header, open, allKeys(g));
+    if (g.groups) {
+      for (const s of g.groups) d.append(build(s));
     } else {
       const rows = el("div", "rows");
       for (const r of g.rows) rows.append(rowButton(r));
       d.append(rows);
     }
-    tree.append(d);
-  }
+    return d;
+  };
+  for (const g of v.groups) tree.append(build(g));
   // A filter can hide the selected record: clear the selection rather than describe a record with no row.
   applyTicks();
   if (state.sel && !state.rows.has(state.sel)) clearSelection();

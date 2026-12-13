@@ -57,6 +57,24 @@ The binary is not code-signed, so Windows SmartScreen may warn the first time: *
 
 The URL is always printed. It is only reachable from your own machine, and only with the token in it.
 
+The tree nests Devices by family, then model. Policies are nested by where they are assigned, then by the device family (`policyFamilyId`) and model (`deviceModel`) they are for:
+
+| Group | `policyDeploymentScope` |
+|-------|-------------------------|
+| TENANT | `GLOBAL`, `DEVICE_MODEL`, `FAMILY_MODEL` |
+| DEVICE GROUP | `GROUP`, `FAMILY_GROUP` |
+| SITE | `SITE`, `FAMILY_SITE` |
+| DEVICE USER GROUP | none: these come from `userGroupsForTenant.policies` (`type: user_group`), see below |
+| INDIVIDUAL DEVICE | `DEVICE` |
+
+Any other scope shows under its own name, after these groups. A user group's policies are not returned by
+`getPolicies`; they come with the user group and carry only `id`, `name`, `type` and `priority` (checked live
+2026-12-13; `getPolicyById` would have more but refuses an API client). Their model is read from the name: the
+longest model of the tenant the name starts with ("BT700 Device User Group(usr_grp2) Update Policy" → BT700). A
+renamed one lands in "(any model)".
+
+A policy that names no family takes it from its device, else from the tenant's devices of its model; "(family unknown)" means no device of that model is in the tenant. "(any family)" and "(any model)" hold the policies that name none, such as a family policy (any model of the family). Unknown buckets sort last.
+
 On the page: click a record (in the tree or in either list on the right) to select it. That marks the records it **needs** (`▲`) and the records that **need it** (`▼` direct, `▽` indirect) in the tree. "used by" shows the direct records with an "… N more (expand)" link for the rest. `/` jumps to the name filter, Esc clears it. To re-fetch, close and start it again.
 
 ## Marking records for a migration
@@ -67,7 +85,10 @@ record depends on is ticked too, greyed out, and cannot be unticked while that t
 - everything it **needs**, all the way down: a device brings its site, room, tags, device groups, its user (and the
   user's groups) and the device it sits in;
 - every **policy that applies** to it or to any of those: the device's own policies, its model and family policies,
-  the policies on its site and on its device groups. A device is expected to behave the same after a migration;
+  the policies on its site, on its device groups and on its user's user groups. Of those a device brings only the ones
+  for its model or family (`policyFamilyId`), or none named: a TC10 does not bring the Studio X52
+  settings of the site it shares. A ticked site, device group or user group brings all of its policies. A device is expected to behave
+  the same after a migration;
 - every **resource file** those policies use (a background image, a config file): see *First run* for how a policy is
   linked to a file.
 
@@ -78,7 +99,7 @@ later snapshot may give that id to another record; it still comes along when a t
 "may be incomplete" whenever the list holds a device, site or device group. Hover a greyed box, or select the record,
 to see why it is in ("needed by …", "applies to …").
 
-Every group in the tree (a type, a device family, a model) has a box too: it ticks everything under it that is not
+Every group in the tree (a type, a device family or model, a policy group, family or model) has a box too: it ticks everything under it that is not
 in yet, or, when all of it is in, unticks what under it was ticked (records another tick pulls in stay). It is half
 ticked when only some of the group is in, and the group says how many of its records are in the migration
 ("· 3 in migration"). While a filter is typed, a group box acts on the records shown. **Untick all** (above the tree)
@@ -114,7 +135,7 @@ Read this before the first live run; each point is a way a first run fails or, w
 - **If the first run aborts with `fetch failed: devices: deviceSearch returned an error field (empty string)`**, the server is populating `deviceSearch.error` on success. Any non-null `error` is deliberately treated as a failed page, because a partial page cannot be told from a complete one. If this is what the server does, relax `devicePages` in `fetch.go` to abort only on a non-empty value.
 - **Policies are assumed, not proven.** `getPolicies` refuses `tenantId` alone and answers one `policyScope` per call, so it is called once for each of the nine `PolicyDeploymentScope` values (`PolicyScopes` in `fetch.go`, as of 2026-12-03; a scope added server-side would go unfetched). No call offers paging, so Policies are always shown as `?`. A "used by" result is labelled "may be incomplete" when it contains a record of an incomplete type, or when the selected record or any record it reached is of a type an incomplete type could point at: with Policies unproven, that is any Device or Site, so a Room whose devices have no policy is still labelled (an unreturned policy could target one of them). A result no incomplete type can reach, such as an empty Room or Tag, or a Policy, carries no label.
 - **Model- and family-scoped policies are linked by name, not id.** They carry no `deviceId`/`siteId`. A `DEVICE_MODEL` policy links every device whose `hardwareModel` equals its `deviceModel` ("Edge E450"); a `FAMILY_MODEL` policy links every device whose `model.hardwareFamily.policyFamilyId` equals its `policyFamilyId` ("Android Video Platform Group" covers Studio X32 and X52). Exact match only, and only under that scope: a `DEVICE` policy also carries its device's model and must not fan out. The family's display name (`hardwareFamily`, "Studio X Family Small") is a different taxonomy and does not match, and `deviceModelUuid` matched no `model.id` (checked live 2026-12-03). A policy for a model no device has, such as G7500, links nothing. `FAMILY_SITE`, `FAMILY_GROUP` and `GROUP` policies are not matched by family or group (none existed on the tenant checked); a `FAMILY_SITE` policy still links its site through `siteId`.
-- **Device groups, users and user groups.** A device links to its device groups (`Device.groupMembership`) and its user (`Device.user`); a `GROUP`/`FAMILY_GROUP` policy links its device group (`Policy.groupId`); a user links to its user groups (`User.groups`). Device groups are paged and proven complete. Users are shown as `?` unless `tenant.users` returns exactly `tenant.memberCount` users: on the tenant checked (2026-12-03) it returned 2 of 4, and the fetch carries on rather than aborting. User groups come from `userGroupsForTenant`, which offers no paging, so like Policies they are always `?`. A user group's own `policies` are not fetched.
+- **Device groups, users and user groups.** A device links to its device groups (`Device.groupMembership`) and its user (`Device.user`); a `GROUP`/`FAMILY_GROUP` policy links its device group (`Policy.groupId`); a user links to its user groups (`User.groups`). Device groups are paged and proven complete. Users are shown as `?` unless `tenant.users` returns exactly `tenant.memberCount` users: on the tenant checked (2026-12-03) it returned 2 of 4, and the fetch carries on rather than aborting. User groups come from `userGroupsForTenant`, which offers no paging, so like Policies they are always `?`. A user group's `policies` are fetched with it and become Policy records that apply to the user group (*DEVICE USER GROUP* above).
 - **Resource files** are the files on the Lens resource page (names, sizes, who uploaded them and when; never their contents), read with `getAllResourceFiles`. It pages by offset and reports a total, so the list is proven complete when the rows add up to it. A policy is linked to a file when one of its settings (`Policy.configurationAttributes`, also inside list and table values) holds the file's name, alone or as the last part of a path or URL; a longer name that merely ends the same way does not count. That rule is **assumed, not seen**: on the tenant checked (2026-12-04) no policy used a file. Setting values are **not kept**: they can hold passwords and keys, and a snapshot is sent to other people. Each setting keeps its name, and a value only as the name of the resource file it refers to; everything else is left out, along with any list left empty (also when an older snapshot holding values is opened). If a policy that does use a file shows no link, look up in Lens how that setting names the file, and adjust `namesFile` in `model.go`. A file used only outside policies (applied to a device directly) shows no link, as the API does not say so.
 - **`--save-snapshot` writes the tenant's whole inventory.** The file is created readable by you only (on Windows, by the folder's permissions); name it `*.snapshot.json` (already gitignored) anyway.
 

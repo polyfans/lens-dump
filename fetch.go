@@ -33,7 +33,7 @@ const (
   users(first: 100, after: $cursor) {
     count pageInfo { hasNextPage endCursor }
     edges { node { user_id name email groups(tenantId: $tids) { id } } } } } }`
-	QUserGroups = `query Q($tid: String!) { userGroupsForTenant(tenantId: $tid) { id name description source } }`
+	QUserGroups = `query Q($tid: String!) { userGroupsForTenant(tenantId: $tid) { id name description source policies { id name type priority } } }`
 	// The files on the Lens resource page (not their contents): after is an offset, not a cursor.
 	QResourceFiles = `query Q($tid: String, $after: Int) { getAllResourceFiles(tenantId: $tid, first: 100, after: $after) {
   total pageInfo { hasNextPage } edges { node { fileName fileSize uploadedBy uploadedTime } } } }`

@@ -23,20 +23,11 @@ type rowJSON struct {
 	Synthetic bool   `json:"synthetic"`
 }
 
-type modelJSON struct {
-	Header string    `json:"header"`
-	Rows   []rowJSON `json:"rows"`
-}
-
-type familyJSON struct {
-	Header string      `json:"header"`
-	Models []modelJSON `json:"models"`
-}
-
+// groupJSON is one tree group: rows, or (Devices, Policies, and the groups inside them but the last) groups.
 type groupJSON struct {
-	Header   string       `json:"header"`
-	Rows     []rowJSON    `json:"rows"`
-	Families []familyJSON `json:"families"`
+	Header string      `json:"header"`
+	Rows   []rowJSON   `json:"rows"`
+	Groups []groupJSON `json:"groups"`
 }
 
 type entryJSON struct {
@@ -55,11 +46,33 @@ type cascadeJSON struct {
 	Entries []entryJSON `json:"entries"`
 }
 
-// view is the inventory tree for a name filter: types in Plural order, Devices as family → model → device.
+// view is the inventory tree for a name filter: types in Plural order, Devices as family → model → device,
+// Policies as where assigned → family → model → policy.
 func view(g *Graph, filter string) any {
 	needle := strings.ToLower(filter)
 	incomplete := g.IncompleteTypes()
-	row := func(k string) rowJSON { r := g.Records[k]; return rowJSON{k, r.Name, IsSynthetic(r)} }
+	rows := func(ks []string) []rowJSON {
+		out := []rowJSON{}
+		for _, k := range ks {
+			r := g.Records[k]
+			out = append(out, rowJSON{k, r.Name, IsSynthetic(r)})
+		}
+		return out
+	}
+	var sub func([]Tree) []groupJSON
+	sub = func(ts []Tree) []groupJSON {
+		out := []groupJSON{}
+		for _, t := range ts {
+			gj := groupJSON{Header: fmt.Sprintf("%s (%d)", t.Name, len(t.Keys))}
+			if t.Sub != nil {
+				gj.Groups = sub(t.Sub)
+			} else {
+				gj.Rows = rows(t.Keys)
+			}
+			out = append(out, gj)
+		}
+		return out
+	}
 	groups := []groupJSON{}
 	for _, p := range Plural {
 		var ks []string
@@ -73,24 +86,12 @@ func view(g *Graph, filter string) any {
 			return a < b || a == b && ks[i] < ks[j]
 		})
 		grp := groupJSON{Header: GroupHeader(p[0], len(ks), !incomplete[p[0]])}
-		if p[0] == "Device" {
-			grp.Families = []familyJSON{}
-			for _, f := range DeviceGroups(g.Records, ks) {
-				fj := familyJSON{Header: fmt.Sprintf("%s (%d)", f.Family, f.Count)}
-				for _, m := range f.Models {
-					mj := modelJSON{Header: fmt.Sprintf("%s (%d)", m.Model, len(m.Keys))}
-					for _, k := range m.Keys {
-						mj.Rows = append(mj.Rows, row(k))
-					}
-					fj.Models = append(fj.Models, mj)
-				}
-				grp.Families = append(grp.Families, fj)
-			}
+		nested := map[string]func(*Graph, []string) []Tree{
+			"Device": func(g *Graph, ks []string) []Tree { return DeviceGroups(g.Records, ks) }, "Policy": PolicyGroups}[p[0]]
+		if nested != nil {
+			grp.Groups = sub(nested(g, ks))
 		} else {
-			grp.Rows = []rowJSON{}
-			for _, k := range ks {
-				grp.Rows = append(grp.Rows, row(k))
-			}
+			grp.Rows = rows(ks)
 		}
 		groups = append(groups, grp)
 	}
