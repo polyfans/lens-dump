@@ -214,7 +214,10 @@ func TestPageIsServedFromTheEmbeddedFile(t *testing.T) {
 }
 
 func TestPageReferencesNothingExternal(t *testing.T) {
-	p := page(t)
+	// The one link to the author's site is followed only by a click, and leaves the page (and its token) alone.
+	site := `<a href="https://www.vonjunge.dev" target="_blank" rel="noopener noreferrer">www.vonjunge.dev</a>`
+	eq(t, strings.Count(page(t), site), 1)
+	p := strings.Replace(page(t), site, "", 1)
 	for _, bad := range []string{"http://", "https://", "//cdn", "<link", `src="http`, "@import"} {
 		if strings.Contains(p, bad) {
 			t.Error("page contains", bad)

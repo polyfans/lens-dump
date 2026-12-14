@@ -59,7 +59,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(stdout, "Usage: lens-dump [flags] [snapshot file]\n\nRead-only Poly Lens dependency browser, served on 127.0.0.1 and opened in your browser.\nWithout a snapshot file it asks for the tenant ID, client ID and client secret; they are kept in memory only.\n\nFlags (one dash or two):")
+			fmt.Fprintln(stdout, "Usage: lens-dump [flags] [snapshot file]\n\nRead-only Poly Lens dependency browser, served on 127.0.0.1 and opened in your browser.\nIt shows a disclaimer first and goes on only if you agree (yes).\nWithout a snapshot file it asks for the tenant ID, client ID and client secret; they are kept in memory only.\n\nFlags (one dash or two):")
 			fs.SetOutput(stdout)
 			fs.PrintDefaults()
 			return 0
@@ -83,6 +83,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		*snapshot = files[0]
 	}
 	fail := func(err error) int { fmt.Fprintf(stderr, "lens-dump: %v\n", err); return 1 }
+	// One asker for both questions: piped input is buffered, so a second one would miss lines.
+	a, restore := openAsker(stdin, stdout, *snapshot == "")
+	err = askConsent(a)
+	var cfg Config
+	if err == nil && *snapshot == "" {
+		// Typed each time, kept in memory only: nothing on disk holds the credentials.
+		cfg, err = askCredentials(a)
+	}
+	restore()
+	if err != nil {
+		return fail(err)
+	}
 	var snap *Snapshot
 	if *snapshot != "" {
 		data, err := os.ReadFile(*snapshot)
@@ -93,13 +105,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	} else {
-		// Typed each time, kept in memory only: nothing on disk holds the credentials.
-		a, restore := openAsker(stdin, stdout)
-		cfg, err := askCredentials(a)
-		restore()
-		if err != nil {
-			return fail(err)
-		}
 		progress := func(stage string, done int, total any) {
 			t := "?"
 			if total != nil {

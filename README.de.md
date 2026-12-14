@@ -1,6 +1,8 @@
 # lens-dump
 
-*[English version](README.md)*
+*[English version](README.md)* · [www.vonjunge.dev](https://www.vonjunge.dev)
+
+> **Haftungsausschluss:** Dieses Projekt steht in keiner Verbindung zu HP Inc., Poly oder deren Tochtergesellschaften und wird von diesen weder unterstützt noch gebilligt. Es ist ein unabhängiges, inoffizielles Beispiel, das die Nutzung der HP Poly Lens API anhand eines konkreten Anwendungsfalls (GraphQL API Access) veranschaulicht.
 
 Ein Werkzeug, das die Datensätze eines Poly-Lens-Tenants über GraphQL nur liest und im Browser zeigt, welche Datensätze voneinander abhängen. Es schreibt nie in den Tenant: Jede Anfrage läuft durch eine einzige Funktion, die alles außer einer reinen `query` ablehnt.
 
@@ -30,7 +32,7 @@ Es gibt keine Konfigurationsdatei. Ein Live-Lauf fragt bei jedem Start im Konsol
     Client ID: …
     Client secret:        (die Eingabe wird nicht angezeigt)
 
-Einfügen funktioniert (Rechtsklick oder Strg+V in der Windows-Konsole). Die Werte liegen nur im Arbeitsspeicher: Sie werden nie in eine Datei geschrieben, nie auf der Seite angezeigt, sind nie Teil eines Exports und sind weg, sobald das Programm endet. Wer eine Snapshot-Datei öffnet, wird nach nichts gefragt. Ein falscher Wert scheitert beim Token-Austausch (`token exchange failed: HTTP 401 …`); dann einfach neu starten. Eingaben, die per Pipe statt über eine Konsole kommen, werden Zeile für Zeile in derselben Reihenfolge gelesen.
+Einfügen funktioniert (Rechtsklick oder Strg+V in der Windows-Konsole). Die Werte liegen nur im Arbeitsspeicher: Sie werden nie in eine Datei geschrieben, nie auf der Seite angezeigt, sind nie Teil eines Exports und sind weg, sobald das Programm endet. Wer eine Snapshot-Datei öffnet, wird nicht nach Zugangsdaten gefragt. Ein falscher Wert scheitert beim Token-Austausch (`token exchange failed: HTTP 401 …`); dann einfach neu starten. Eingaben, die per Pipe statt über eine Konsole kommen, werden Zeile für Zeile gelesen: `yes` für den Haftungsausschluss (siehe *Starten*), dann die drei Werte in derselben Reihenfolge.
 
 **Git Bash (mintty) und Ausführungsfenster von IDEs sind keine Konsolen:** Dort ist das Secret beim Tippen sichtbar, und das Programm weist vor der Abfrage darauf hin. Starte die exe per Doppelklick, aus cmd oder PowerShell, oder in Git Bash mit `winpty lens-dump-windows-amd64.exe`.
 
@@ -38,7 +40,9 @@ Token- und GraphQL-Adresse sind fest eingebaut. Die Region liest das Programm au
 
 ## Starten
 
-`lens-dump-windows-amd64.exe` doppelklicken (oder das Programm im Terminal starten). Ein Konsolenfenster fragt nach den Zugangsdaten und zeigt den Ladefortschritt, dann öffnet sich die Seite im Browser. Zum Beenden das Konsolenfenster schließen (oder Strg+C drücken). Schlägt etwas fehl, zeigt die Konsole den Grund und wartet vor dem Schließen auf Enter.
+`lens-dump-windows-amd64.exe` doppelklicken (oder das Programm im Terminal starten). Ein Konsolenfenster zeigt den Haftungsausschluss und fragt, ob du einverstanden bist, fragt dann nach den Zugangsdaten und zeigt den Ladefortschritt, danach öffnet sich die Seite im Browser. Zum Beenden das Konsolenfenster schließen (oder Strg+C drücken). Schlägt etwas fehl, zeigt die Konsole den Grund und wartet vor dem Schließen auf Enter.
+
+**Haftungsausschluss:** Jeder Start zeigt den Haftungsausschluss von oben auf Deutsch und Englisch und geht erst nach `yes` (oder `y`, `ja`, `j`) weiter, auch beim Öffnen einer Snapshot-Datei. Bei `no` (oder `n`, `nein`) oder ganz ohne Eingabe endet das Programm, bevor es etwas öffnet, lädt oder bereitstellt. Die Antwort wird nicht gespeichert. `--help` und `--version` fragen nicht.
 
 Das Programm ist nicht signiert, daher kann Windows SmartScreen beim ersten Mal warnen: **Weitere Informationen → Trotzdem ausführen**.
 

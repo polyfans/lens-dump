@@ -31,7 +31,12 @@ func recordServe(t *testing.T) *[]*Graph {
 	return &calls
 }
 
+// runMain agrees to the disclaimer, unless the test has set stdin itself.
 func runMain(args ...string) (int, string, string) {
+	if stdin == io.Reader(os.Stdin) {
+		stdin = strings.NewReader("yes\n")
+		defer func() { stdin = os.Stdin }()
+	}
 	var out, errb bytes.Buffer
 	code := run(args, &out, &errb)
 	return code, out.String(), errb.String()

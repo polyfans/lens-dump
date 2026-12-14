@@ -1,6 +1,8 @@
 # lens-dump
 
-*[Deutsche Fassung](README.de.md)*
+*[Deutsche Fassung](README.de.md)* · [www.vonjunge.dev](https://www.vonjunge.dev)
+
+> **Disclaimer:** This project is not affiliated with HP Inc., Poly or any of their subsidiaries, and is neither supported nor endorsed by them. It is an independent, unofficial example that illustrates the use of the HP Poly Lens API with a concrete use case (GraphQL API Access).
 
 A read-only tool that pulls one Poly Lens tenant's records over GraphQL and shows, in your browser, which records depend on which. It never writes to the tenant: every request goes through one function that refuses anything but a plain `query`.
 
@@ -30,7 +32,7 @@ There is no configuration file. A live run asks for three values in the console 
     Client ID: …
     Client secret:        (what you type is not shown)
 
-Pasting works (right-click or Ctrl+V in the Windows console). The values are kept in memory only: never written to a file, never shown on the page, never part of an export, and gone when the program closes. Opening a snapshot file asks for nothing. A wrong value fails at the token exchange (`token exchange failed: HTTP 401 …`); start it again. Input piped in (not a console) is read line by line, in the same order.
+Pasting works (right-click or Ctrl+V in the Windows console). The values are kept in memory only: never written to a file, never shown on the page, never part of an export, and gone when the program closes. Opening a snapshot file asks for no credentials. A wrong value fails at the token exchange (`token exchange failed: HTTP 401 …`); start it again. Input piped in (not a console) is read line by line: `yes` for the disclaimer (see *Run*), then the three values in the same order.
 
 **Git Bash (mintty) and IDE run windows are not consoles:** there the secret shows as you type it, and the program says so before asking. Double-click the exe, run it from cmd or PowerShell, or in Git Bash start it with `winpty lens-dump-windows-amd64.exe`.
 
@@ -38,7 +40,9 @@ The token and GraphQL endpoints are built in. The region is read from the tenant
 
 ## Run
 
-Double-click `lens-dump-windows-amd64.exe` (or run the binary from a terminal). A console window asks for the credentials, shows the fetch progress, then the page opens in your browser. Close the console window (or press Ctrl+C) to stop it. If it fails, the console shows why and waits for Enter before closing.
+Double-click `lens-dump-windows-amd64.exe` (or run the binary from a terminal). A console window shows the disclaimer and asks whether you agree, then asks for the credentials, shows the fetch progress, and the page opens in your browser. Close the console window (or press Ctrl+C) to stop it. If it fails, the console shows why and waits for Enter before closing.
+
+**Disclaimer:** every start shows the disclaimer above, in German and English, and goes on only after `yes` (or `y`, `ja`, `j`), also when it opens a snapshot file. With `no` (or `n`, `nein`), or no input at all, it stops before it opens, fetches or serves anything. The answer is not remembered. `--help` and `--version` do not ask.
 
 The binary is not code-signed, so Windows SmartScreen may warn the first time: **More info → Run anyway**.
 
