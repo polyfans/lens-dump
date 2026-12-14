@@ -109,13 +109,11 @@ func TestBuildGraphLoadsEveryRecordKeyedByTypeAndID(t *testing.T) {
 		t.Fatal("records missing")
 	}
 	eq(t, g.Records["Policy:pol-1"].ID, "pol-1") // policyId, not id
-	u := g.Records["User:user-1"]
-	eq(t, []string{u.ID, u.Name}, []string{"user-1", "Ada"})
 }
 
 func TestCountsReportsOneEntryPerType(t *testing.T) {
 	eq(t, fixtureGraph(t).Counts(), map[string]int{"Site": 2, "Room": 3, "Tag": 2, "Device": 7, "Policy": 4, // 3 + the user group's
-		"DeviceGroup": 1, "User": 1, "UserGroup": 1, "ResourceFile": 1})
+		"DeviceGroup": 1, "UserGroup": 1, "ResourceFile": 1})
 }
 
 func TestGraphCarriesTheTenantItWasBuiltFrom(t *testing.T) {
@@ -193,14 +191,10 @@ func TestReverseIndexMirrorsEveryForwardEdge(t *testing.T) {
 	}
 }
 
-func TestGroupUserAndUserGroupEdges(t *testing.T) {
+func TestDeviceGroupEdges(t *testing.T) {
 	g := fixtureGraph(t)
-	es := edgeSet(g)
-	for _, e := range []Edge{{"Device:dev-1", "DeviceGroup:group-1", "groupMembership"}, {"Device:dev-1", "User:user-1", "user"},
-		{"User:user-1", "UserGroup:ugrp-1", "groups"}} {
-		if !es[e] {
-			t.Error("missing", e)
-		}
+	if e := (Edge{"Device:dev-1", "DeviceGroup:group-1", "groupMembership"}); !edgeSet(g)[e] {
+		t.Error("missing", e)
 	}
 	got := keysOf(g.NeededBy("DeviceGroup:group-1"))
 	sort.Strings(got)
@@ -223,17 +217,17 @@ func TestAPolicyWithoutGroupIDMakesNoGroupEdge(t *testing.T) {
 
 func TestCompleteFlags(t *testing.T) {
 	g := fixtureGraph(t)
-	if g.Complete["policies"] || !g.Complete["sites"] || len(g.Complete) != 9 {
+	if g.Complete["policies"] || !g.Complete["sites"] || len(g.Complete) != 8 {
 		t.Fatal(g.Complete)
 	}
-	eq(t, g.IncompleteTypes(), map[string]bool{"Policy": true, "User": true, "UserGroup": true})
+	eq(t, g.IncompleteTypes(), map[string]bool{"Policy": true, "UserGroup": true})
 	all := map[string]any{}
 	for _, st := range Stages {
 		all[st] = false
 	}
 	s := loadFixture(t)
 	setComplete(s, all)
-	eq(t, len(mustGraph(t, s).IncompleteTypes()), 9)
+	eq(t, len(mustGraph(t, s).IncompleteTypes()), 8)
 	for _, pt := range PluralToType {
 		flags := map[string]any{}
 		for _, st := range Stages {
@@ -299,7 +293,7 @@ func TestFullEdgeSetMatchesTheFixture(t *testing.T) {
 		{"Room:room-unrelated", "Site:site-b", "site"}, {"Site:site-a", "Tag:tag-mtr", "tags"},
 		{"Policy:pol-1", "Device:dev-1", "deviceId"}, {"Policy:pol-site", "Site:site-a", "siteId"},
 		{"Policy:pol-group", "DeviceGroup:group-1", "groupId"}, {"Device:dev-1", "DeviceGroup:group-1", "groupMembership"},
-		{"Device:dev-1", "User:user-1", "user"}, {"User:user-1", "UserGroup:ugrp-1", "groups"}, {"Policy:ugp-bt", "UserGroup:ugrp-1", "policies"},
+		{"Policy:ugp-bt", "UserGroup:ugrp-1", "policies"},
 	} {
 		want[Edge{e[0], e[1], e[2]}] = true
 	}
@@ -309,7 +303,7 @@ func TestFullEdgeSetMatchesTheFixture(t *testing.T) {
 func TestMissingKeysNullsAndEmptyListsEmitNothing(t *testing.T) {
 	g2 := mustGraph(t, edited(t,
 		"add", "devices", `[{"id": "bare", "name": "bare"},
-			{"id": "nulls", "name": "nulls", "site": null, "room": null, "lensTags": null, "containers": null, "groupMembership": null, "user": null},
+			{"id": "nulls", "name": "nulls", "site": null, "room": null, "lensTags": null, "containers": null, "groupMembership": null},
 			{"id": "empties", "name": "empties", "site": null, "room": null, "lensTags": [], "containers": [], "groupMembership": []},
 			{"id": "positive", "name": "positive", "site": {"id": "site-a"}}]`,
 		"add", "rooms", `[{"id": "bare-r", "name": "bare-r"}, {"id": "nulls-r", "name": "nulls-r", "site": null, "tags": null}]`,
@@ -604,7 +598,7 @@ func TestCompleteErrorIsVerbatimFromPython(t *testing.T) {
 	setComplete(s, map[string]any{"rooms": "<drop>", "policies": "false"})
 	s.Complete = append(s.Complete, Field{"zz", true}, Field{"aa", json1})
 	_, err := BuildGraph(s)
-	eq(t, err.Error(), "snapshot 'complete' must map exactly ['device_groups', 'devices', 'policies', 'resource_files', 'rooms', 'sites', 'tags', 'user_groups', 'users'] to booleans; missing ['rooms'], unknown ['aa', 'zz'], non-boolean {'policies': 'false', 'aa': 1}")
+	eq(t, err.Error(), "snapshot 'complete' must map exactly ['device_groups', 'devices', 'policies', 'resource_files', 'rooms', 'sites', 'tags', 'user_groups'] to booleans; missing ['rooms'], unknown ['aa', 'zz'], non-boolean {'policies': 'false', 'aa': 1}")
 }
 
 // A policy setting names a resource file by its file name (a background image, a config file), alone or at the

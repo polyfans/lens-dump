@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -29,10 +30,10 @@ type fakeLens struct {
 	nullTenant bool
 	mu         sync.Mutex
 	calls      []lensCall
+	queries    []string
 }
 
-// "users" before "groups": Q_USERS also contains "groups(" (User.groups), so the order picks the right one.
-var lensFields = []string{"getAllResourceFiles", "sites", "roomData", "lensTagsPaginated", "deviceSearch", "users", "groups"}
+var lensFields = []string{"getAllResourceFiles", "sites", "roomData", "lensTagsPaginated", "deviceSearch", "groups"}
 
 func (f *fakeLens) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -50,6 +51,7 @@ func (f *fakeLens) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.UseNumber()
 	d.Decode(&body)
 	q, v := body.Query, body.Variables
+	f.queries = append(f.queries, q)
 	record := func(field string) { f.calls = append(f.calls, lensCall{field, v, r.Header.Get("Authorization")}) }
 	answer := func(data any) { json.NewEncoder(w).Encode(m{"data": data}) }
 	if f.nullTenant {
@@ -130,7 +132,7 @@ func devPage(devs []string, tok any, more bool, total any, errField any) m {
 }
 
 func defaultTenant() m {
-	return m{"id": "t", "name": "T", "deviceCount": 2, "memberCount": 1, "region": m{"id": "EU-1"}}
+	return m{"id": "t", "name": "T", "deviceCount": 2, "region": m{"id": "EU-1"}}
 }
 
 // lens is a fakeLens with one page per connection unless the test supplies its own.
@@ -140,7 +142,6 @@ func lens(over map[string][]any) *fakeLens {
 		"roomData":            {conn(ids("id", "r1"), nil, false)},
 		"lensTagsPaginated":   {conn(ids("id", "g1"), nil, false)},
 		"deviceSearch":        {devPage([]string{"dev-1", "dev-2"}, nil, false, 2, nil)},
-		"users":               {conn([]any{m{"user_id": "u1", "name": "U", "groups": []any{}}}, nil, false)},
 		"groups":              {conn(nil, nil, false, "total", 0)},
 		"getAllResourceFiles": {conn(nil, nil, false, "total", 0)},
 	}}
@@ -409,7 +410,7 @@ func TestFetchAllRefusesATenantWithoutARegion(t *testing.T) {
 func TestFetchAllMarksPoliciesIncompleteAndEverythingElseComplete(t *testing.T) {
 	s := mustRun(t, lens(nil))
 	eq(t, completeMap(s.Complete), map[string]bool{"sites": true, "rooms": true, "tags": true, "devices": true,
-		"policies": false, "device_groups": true, "users": true, "user_groups": false, "resource_files": true})
+		"policies": false, "device_groups": true, "user_groups": false, "resource_files": true})
 	var keys []string
 	for _, f := range s.Complete {
 		keys = append(keys, f.Key)
@@ -432,28 +433,28 @@ func TestFetchAllAsksGetPoliciesOncePerScopeAndJoinsTheAnswers(t *testing.T) {
 	eq(t, column(t, s.Tables["policies"], "policyId"), []string{"p1", "<nil>", "<nil>", "p2"})
 }
 
-func TestFetchAllPagesDeviceGroupsAndUsersAndReadsUserGroups(t *testing.T) {
+func TestFetchAllPagesDeviceGroupsAndReadsUserGroups(t *testing.T) {
 	f := lens(map[string][]any{
 		"groups": {conn(ids("id", "g1"), "c2", true, "total", 2), conn(ids("id", "g2"), nil, false, "total", 2)},
-		"users":  {conn(ids("user_id", "u1"), "0", true), conn(ids("user_id", "u2"), nil, false)},
 	})
-	f.tenant.(m)["memberCount"] = 2
 	f.userGroups = []any{m{"id": "ug1", "name": "Admins"}}
 	s := mustRun(t, f)
 	eq(t, column(t, s.Tables["device_groups"], "id"), []string{"g1", "g2"})
-	eq(t, column(t, s.Tables["users"], "user_id"), []string{"u1", "u2"})
 	eq(t, column(t, s.Tables["user_groups"], "name"), []string{"Admins"})
 	eq(t, fmt.Sprint(f.sent("groups")[0]["cursor"], " ", f.sent("groups")[1]["cursor"]), "<nil> c2")
-	eq(t, f.sent("users")[0]["tids"], "t")
-	eq(t, completeMap(s.Complete)["users"], true)
 }
 
-func TestFewerUsersThanTenantMembersMarksUsersIncompleteWithoutAborting(t *testing.T) {
-	for _, mc := range []any{4, nil, "1"} {
-		f := lens(nil)
-		f.tenant.(m)["memberCount"] = mc
-		if completeMap(mustRun(t, f).Complete)["users"] {
-			t.Errorf("memberCount %v: users complete", mc)
+// Users are personal data: no request may ask for them, for a device's user, for who uploaded a file, or even
+// how many there are. (User groups are not users: userGroupsForTenant is asked for the groups and their policies.)
+func TestNoRequestAsksForUsers(t *testing.T) {
+	f := lens(nil)
+	mustRun(t, f)
+	if len(f.queries) < len(Stages) {
+		t.Fatal(f.queries)
+	}
+	for _, q := range f.queries {
+		if m := regexp.MustCompile(`(?i)\busers?\b|user_?id|user_?name|email|uploadedBy|member`).FindString(strings.ReplaceAll(q, "groupMembership", "")); m != "" {
+			t.Errorf("query asks for %q:\n%s", m, q)
 		}
 	}
 }
@@ -496,9 +497,9 @@ func TestTheFixtureLoadsAndMatchesTheSpec(t *testing.T) {
 	n := func(k string) int { return len(s.Tables[k].([]any)) }
 	dc, _ := s.Tenant.Get("deviceCount")
 	eq(t, string(dc.(json.Number)), fmt.Sprint(n("devices")))
-	eq(t, []int{n("sites"), n("rooms"), n("tags"), n("policies"), n("device_groups"), n("users"), n("user_groups")}, []int{2, 3, 2, 3, 1, 1, 1})
+	eq(t, []int{n("sites"), n("rooms"), n("tags"), n("policies"), n("device_groups"), n("user_groups")}, []int{2, 3, 2, 3, 1, 1})
 	c := completeMap(s.Complete)
-	eq(t, []bool{c["policies"], c["device_groups"], c["users"], c["user_groups"]}, []bool{false, true, false, false})
+	eq(t, []bool{c["policies"], c["device_groups"], c["user_groups"]}, []bool{false, true, false})
 	got := column(t, s.Tables["policies"], "policyId")
 	eq(t, got, []string{"pol-1", "pol-site", "pol-group"})
 }
@@ -517,7 +518,7 @@ func TestQueriesSelectWhatTheServerNeeds(t *testing.T) {
 			t.Errorf("query must not contain %q:\n%s", sub, q)
 		}
 	}
-	for _, q := range []string{QTenant, QSites, QRooms, QTags, QDevices, QPolicies, QDeviceGroups, QUsers, QUserGroups, QResourceFiles} {
+	for _, q := range []string{QTenant, QSites, QRooms, QTags, QDevices, QPolicies, QDeviceGroups, QUserGroups, QResourceFiles} {
 		if err := CheckReadOnly(q); err != nil {
 			t.Error(err)
 		}
@@ -528,16 +529,11 @@ func TestQueriesSelectWhatTheServerNeeds(t *testing.T) {
 	has(QTags, "limit: 100")
 	has(QDevices, "pageSize: 100")
 	has(QDeviceGroups, "limit: 100")
-	has(QUsers, "first: 100")
 	has(QDevices, "groupMembership")
 	has(QResourceFiles, "first: 100")
 	has(QResourceFiles, "after: $after")
 	has(QPolicies, "configurationAttributes { name currentValue paramArray { currentValue } param2DArray { currentValue } }")
-	has(QDevices, "user { id: user_id }")
 	has(QPolicies, "groupId")
-	has(QUsers, "groups(tenantId: $tids) { id }")
-	has(QUsers, "$tid: ID!")
-	has(QUsers, "$tids: String!")
 	has(QDevices, "deviceSearch")
 	not(QDevices, "searchDevices")
 	has(QDevices, "region: $region") // without it an EU-1 tenant reads 0 devices with no error

@@ -63,7 +63,7 @@ func TestGroupHeader(t *testing.T) {
 	for _, p := range Plural {
 		types = append(types, p[0])
 	}
-	eq(t, types, []string{"Site", "Room", "Tag", "Device", "Policy", "DeviceGroup", "User", "UserGroup", "ResourceFile"})
+	eq(t, types, []string{"Site", "Room", "Tag", "Device", "Policy", "DeviceGroup", "UserGroup", "ResourceFile"})
 }
 
 func set(ts ...string) map[string]bool {
@@ -125,7 +125,7 @@ func TestTenantLine(t *testing.T) {
 	}
 	g := fixtureGraph(t)
 	eq(t, TenantLine(g.Tenant, g.Counts(), g.IncompleteTypes()),
-		"Tenant: Fixture Tenant (tenant-1) — 7 devices · 2 sites · 3 rooms · 2 tags · 4? policies · 1 device groups · 1? users · 1? user groups · 1 resource files")
+		"Tenant: Fixture Tenant (tenant-1) — 7 devices · 2 sites · 3 rooms · 2 tags · 4? policies · 1 device groups · 1? user groups · 1 resource files")
 	if !strings.Contains(TenantLine(Obj{}, g.Counts(), set()), "Tenant: ? (?)") {
 		t.Fatal("invented a tenant name")
 	}
@@ -147,12 +147,11 @@ func TestDetailRows(t *testing.T) {
 	d := rowsOf(t, g, "Device:dev-1")
 	eq(t, []string{d["hardwareFamily"], d["hardwareModel"], d["model.hardwareFamily.policyFamilyId"]}, []string{"BT Adapter Family", "BT700", "BT Adapter Group"})
 	eq(t, []string{d["site"], d["room"], d["lensTags"]}, []string{"Berlin HQ (site-a)", "3.14 Standup (room-1)", "mtr (tag-mtr), tag-fin"})
-	eq(t, []string{d["groupMembership"], d["user"]}, []string{"Meeting rooms (group-1)", "Ada (user-1)"})
+	eq(t, d["groupMembership"], "Meeting rooms (group-1)")
 	eq(t, rowsOf(t, g, "Policy:pol-1")["deviceId"], "Device-42 (dev-1)")
 	eq(t, rowsOf(t, g, "Policy:pol-site")["siteId"], "Berlin HQ (site-a)")
 	pg := rowsOf(t, g, "Policy:pol-group")
 	eq(t, []string{pg["groupId"], pg["policyId"]}, []string{"Meeting rooms (group-1)", "pol-group"})
-	eq(t, rowsOf(t, g, "User:user-1")["groups"], "Admins (ugrp-1)")
 	eq(t, rowsOf(t, g, "Device:dev-dangling")["site"], "site-missing (not in snapshot)")
 	// names, not ids: never "(not in snapshot)"
 	p := &Record{"pm", "Policy", "pm", Obj{{"policyId", "pm"}, {"deviceModel", "BT700"}, {"policyFamilyId", "BT Adapter Family"}}}
@@ -163,7 +162,7 @@ func TestDetailRows(t *testing.T) {
 	for _, r := range DetailRows(g.Records["Device:dev-1"], g.Records) {
 		order = append(order, r[0])
 	}
-	eq(t, order, []string{"id", "name", "site", "room", "lensTags", "containers", "hardwareFamily", "hardwareModel", "model.hardwareFamily.policyFamilyId", "groupMembership", "user"})
+	eq(t, order, []string{"id", "name", "site", "room", "lensTags", "containers", "hardwareFamily", "hardwareModel", "model.hardwareFamily.policyFamilyId", "groupMembership"})
 }
 
 func TestDetailRowsResolveByTheFieldsTypeNotByTheBareID(t *testing.T) {
@@ -187,7 +186,7 @@ func TestDetailRowsShowScalarsLikePython(t *testing.T) {
 
 func TestSyntheticIDs(t *testing.T) {
 	g := fixtureGraph(t)
-	if IsSynthetic(g.Records["User:user-1"]) || IsSynthetic(g.Records["Policy:pol-1"]) {
+	if IsSynthetic(g.Records["Device:dev-1"]) || IsSynthetic(g.Records["Policy:pol-1"]) {
 		t.Fatal("a real id flagged")
 	}
 	if _, ok := rowsOf(t, g, "Policy:pol-1")["lens-dump id"]; ok {

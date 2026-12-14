@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // ApiError is a stage-named, redacted failure of the fetch or of reading a snapshot.
@@ -10,7 +11,7 @@ type ApiError struct{ Msg string }
 
 func (e *ApiError) Error() string { return e.Msg }
 
-var Stages = []string{"sites", "rooms", "tags", "devices", "policies", "device_groups", "users", "user_groups", "resource_files"}
+var Stages = []string{"sites", "rooms", "tags", "devices", "policies", "device_groups", "user_groups", "resource_files"}
 
 // Snapshot is raw API data: Tables[stage] is the decoded value as fetched or loaded, unvalidated.
 type Snapshot struct {
@@ -54,6 +55,7 @@ func LoadSnapshot(data []byte) (*Snapshot, error) {
 			}
 		case f.Key == "migration":
 			s.Migration = f.Val
+		case f.Key == "users": // saved by a version that read users: see dropUsers
 		case slices.Contains(Stages, f.Key):
 			s.Tables[f.Key] = f.Val
 		default:
@@ -69,6 +71,7 @@ func LoadSnapshot(data []byte) (*Snapshot, error) {
 			s.Complete = append(append(Obj{}, s.Complete...), Field{"resource_files", false})
 		}
 	}
+	s.dropUsers()
 	// Saved by the build that kept every policy setting value: drop them, as a fetch does now.
 	pl, _ := s.Tables["policies"].([]any)
 	fl, _ := s.Tables["resource_files"].([]any)
@@ -81,7 +84,47 @@ func LoadSnapshot(data []byte) (*Snapshot, error) {
 	return s, nil
 }
 
-// JSON is the snapshot file's bytes, identical to the Python version's.
+// dropUsers takes out what versions up to v1.2.0 read about users, so it goes no further than the old file: the
+// user of a device, who uploaded a file, how many users there are, and users in the ticks section. That section's
+// "included" names them in its reasons too, so it goes as a whole: it is worked out again when the ticks are saved.
+func (s *Snapshot) dropUsers() {
+	without := func(o Obj, key string) Obj {
+		return slices.DeleteFunc(slices.Clone(o), func(f Field) bool { return f.Key == key })
+	}
+	s.Tenant, s.Complete = without(s.Tenant, "memberCount"), without(s.Complete, "users")
+	for table, key := range map[string]string{"devices": "user", "resource_files": "uploadedBy"} {
+		rows, _ := s.Tables[table].([]any)
+		for i, r := range rows {
+			if o, ok := r.(Obj); ok {
+				rows[i] = without(o, key)
+			}
+		}
+	}
+	mig, _ := s.Migration.(Obj)
+	isUser := func(v any) bool {
+		if o, ok := v.(Obj); ok {
+			v, _ = o.Get("key")
+		}
+		k, _ := v.(string)
+		return strings.HasPrefix(k, "User:")
+	}
+	sel, _ := mig.Get("selected")
+	inc, _ := mig.Get("included")
+	sl, _ := sel.([]any)
+	il, _ := inc.([]any)
+	if !slices.ContainsFunc(sl, isUser) && !slices.ContainsFunc(il, isUser) {
+		return
+	}
+	mig = without(mig, "included")
+	for i := range mig {
+		if mig[i].Key == "selected" && sl != nil {
+			mig[i].Val = slices.DeleteFunc(slices.Clone(sl), isUser)
+		}
+	}
+	s.Migration = mig
+}
+
+// JSON is the snapshot file's bytes.
 func (s *Snapshot) JSON() []byte {
 	o := Obj{{"tenant", s.Tenant}}
 	for _, st := range Stages {

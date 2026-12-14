@@ -97,9 +97,9 @@ func (g *Graph) closure(start []string) ([]Included, map[string]bool) {
 		for _, e := range g.Deps[k] {
 			add(e.Dst, "needed by "+r.Name)
 		}
-		// A ticked site, device group or user group brings every policy on it; a device brings only those of the
-		// ones it needs (its user's user groups too) that fit it, or ticking a TC10 would bring the settings of
-		// the Studio X52 in the same room.
+		// A ticked site, device group or user group brings every policy on it; a device brings only those of its
+		// site and device groups that fit it, or ticking a TC10 would bring the settings of the Studio X52 in the
+		// same room. It never brings a user group: that takes its user, and users are not read.
 		if !holdsPolicies[r.Type] || ticked[k] {
 			policiesOn(k, nil)
 		}
@@ -122,7 +122,7 @@ func (g *Graph) closure(start []string) ([]Included, map[string]bool) {
 }
 
 // holdsPolicies are the types whose policies a device brings only when they fit it.
-var holdsPolicies = map[string]bool{"Site": true, "DeviceGroup": true, "UserGroup": true}
+var holdsPolicies = map[string]bool{"Site": true, "DeviceGroup": true}
 
 // fits: a policy for a model (PolicyModel) or a family (policyFamilyId) applies only to devices of it.
 func (g *Graph) fits(policy, device *Record) bool {
@@ -194,6 +194,9 @@ func ParseTicks(v any) (string, []string, error) {
 		k, ok := x.(string)
 		if !ok {
 			return "", nil, notTicks("selected holds a non-string")
+		}
+		if strings.HasPrefix(k, "User:") { // ticked in a version that read users (up to v1.2.0)
+			continue
 		}
 		if !slices.Contains(sel, k) { // a hand-edited file may list one twice: one click must untick it
 			sel = append(sel, k)

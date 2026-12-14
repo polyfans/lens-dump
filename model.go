@@ -10,11 +10,11 @@ import (
 
 // PluralToType maps each snapshot table to its record type, in table order.
 var PluralToType = [][2]string{{"sites", "Site"}, {"rooms", "Room"}, {"tags", "Tag"}, {"devices", "Device"},
-	{"policies", "Policy"}, {"device_groups", "DeviceGroup"}, {"users", "User"}, {"user_groups", "UserGroup"},
+	{"policies", "Policy"}, {"device_groups", "DeviceGroup"}, {"user_groups", "UserGroup"},
 	{"resource_files", "ResourceFile"}}
 
 // IDField is the field holding a record's own id, where it is not "id".
-var IDField = map[string]string{"Policy": "policyId", "User": "user_id", "ResourceFile": "fileName"}
+var IDField = map[string]string{"Policy": "policyId", "ResourceFile": "fileName"}
 
 func Key(typ, id string) string { return typ + ":" + id }
 
@@ -67,14 +67,12 @@ var edgeRules = []edgeRule{
 	{"Device", refList, "Tag", "lensTags"},
 	{"Device", refList, "Device", "containers"},
 	{"Device", refPlain, "DeviceGroup", "groupMembership"},
-	{"Device", refOne, "User", "user"},
 	{"Room", refOne, "Site", "site"},
 	{"Room", refList, "Tag", "tags"},
 	{"Site", refList, "Tag", "tags"},
 	{"Policy", refScalar, "Device", "deviceId"},
 	{"Policy", refScalar, "Site", "siteId"},
 	{"Policy", refScalar, "DeviceGroup", "groupId"},
-	{"User", refList, "UserGroup", "groups"},
 }
 
 // RefTypes is the type each (record type, field) points at; lets the page resolve a reference without

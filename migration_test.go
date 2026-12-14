@@ -27,12 +27,9 @@ func TestADeviceBringsWhatItNeedsAndThePoliciesOnIt(t *testing.T) {
 		"Tag:tag-mtr":         "needed by Device-42",
 		"Tag:tag-fin":         "needed by Device-42",
 		"DeviceGroup:group-1": "needed by Device-42",
-		"User:user-1":         "needed by Device-42",
-		"UserGroup:ugrp-1":    "needed by Ada",
 		"Policy:pol-1":        "applies to Device-42",
 		"Policy:pol-site":     "applies to Berlin HQ",
 		"Policy:pol-group":    "applies to Meeting rooms",
-		"Policy:ugp-bt":       "applies to Admins", // a BT700 whose user is in Admins
 	})
 }
 
@@ -76,25 +73,24 @@ func TestASiteOrGroupPolicyForAnotherModelOrFamilyStaysBehind(t *testing.T) {
 		}
 		return ps
 	}
-	eq(t, got("Device:dev-1"), []string{"s-own: applies to Berlin HQ", "s-all: applies to Berlin HQ", "fs-own: applies to Berlin HQ", "ugp-bt: applies to Admins"})
+	eq(t, got("Device:dev-1"), []string{"s-own: applies to Berlin HQ", "s-all: applies to Berlin HQ", "fs-own: applies to Berlin HQ"})
 	eq(t, got("Site:site-a"), []string{"s-own: applies to Berlin HQ", "s-all: applies to Berlin HQ", "s-x52: applies to Berlin HQ", "fs-own: applies to Berlin HQ", "fs-avp: applies to Berlin HQ"})
 	eq(t, got("DeviceGroup:group-1"), []string{"g-x52: applies to Meeting rooms", "fg-avp: applies to Meeting rooms"})
 }
 
-// A device brings the policies of its user's user groups like those of its site: only the ones for its model.
-func TestAUserGroupPolicyForAnotherModelStaysBehind(t *testing.T) {
+// Users are not read, so which device is in which user group is unknown: a device brings neither the group nor
+// its policies, a ticked user group brings all of them.
+func TestUserGroupPoliciesComeOnlyWithTheirGroup(t *testing.T) {
 	g2 := mustGraph(t, edited(t, "set", "policies", `[]`, "add", "devices", `[{"id": "dev-x", "name": "dev-x", "hardwareModel": "Studio X52"}]`, // a model the tenant knows
 		"set", "user_groups", `[{"id": "ugrp-1", "name": "Admins", "policies": [
 			{"id": "u-bt", "name": "BT700 Device User Group(Admins) Update Policy", "type": "user_group"},
 			{"id": "u-x52", "name": "Studio X52 Device User Group(Admins) Settings Policy", "type": "user_group"},
 			{"id": "u-any", "name": "Everything for Admins", "type": "user_group"}]}]`))
-	var ps []string
 	for _, x := range g2.MigrationSet([]string{"Device:dev-1"}) {
-		if x.Type == "Policy" {
-			ps = append(ps, x.ID+": "+x.Why)
+		if x.Type == "Policy" || x.Type == "UserGroup" {
+			t.Error("the device brought", x.Key)
 		}
 	}
-	eq(t, ps, []string{"u-bt: applies to Admins", "u-any: applies to Admins"})
 	eq(t, len(g2.MigrationSet([]string{"UserGroup:ugrp-1"})), 4) // a ticked user group brings all three
 }
 
@@ -516,19 +512,16 @@ func TestSetManyRefusesAllWhenOneKeyCannotBeTicked(t *testing.T) {
 	eq(t, len(tk.State().Selected), 0)
 }
 
-// largeTenant: 3000 devices of 10 models over 60 sites, 1000 users in 30 user groups with 5 policies each, and
+// largeTenant: 3000 devices of 10 models over 60 sites, 30 user groups with 5 policies each, and
 // 500 site policies: the size a migration must stay usable at.
 func largeTenant(t *testing.T) *Graph {
-	var sites, devs, users, ugs, pols []string
+	var sites, devs, ugs, pols []string
 	for i := 0; i < 60; i++ {
 		sites = append(sites, fmt.Sprintf(`{"id": "s%d", "name": "s%d"}`, i, i))
 	}
 	for i := 0; i < 3000; i++ {
 		devs = append(devs, fmt.Sprintf(`{"id": "d%d", "name": "d%d", "hardwareModel": "M%d", "site": {"id": "s%d"}, `+
-			`"user": {"id": "u%d"}, "model": {"hardwareFamily": {"policyFamilyId": "F%d"}}}`, i, i, i%10, i%60, i%1000, i%10%3))
-	}
-	for i := 0; i < 1000; i++ {
-		users = append(users, fmt.Sprintf(`{"user_id": "u%d", "name": "u%d", "groups": [{"id": "g%d"}]}`, i, i, i%30))
+			`"model": {"hardwareFamily": {"policyFamilyId": "F%d"}}}`, i, i, i%10, i%60, i%10%3))
 	}
 	for i := 0; i < 30; i++ {
 		var ps []string
@@ -541,7 +534,7 @@ func largeTenant(t *testing.T) *Graph {
 		pols = append(pols, fmt.Sprintf(`{"policyId": "p%d", "name": "p%d", "policyDeploymentScope": "SITE", "siteId": "s%d", "deviceModel": "M%d"}`, i, i, i%60, i%10))
 	}
 	rows := func(l []string) string { return "[" + strings.Join(l, ", ") + "]" }
-	return mustGraph(t, edited(t, "set", "sites", rows(sites), "set", "devices", rows(devs), "set", "users", rows(users),
+	return mustGraph(t, edited(t, "set", "sites", rows(sites), "set", "devices", rows(devs),
 		"set", "user_groups", rows(ugs), "set", "policies", rows(pols)))
 }
 
@@ -562,10 +555,7 @@ func TestAMigrationOfALargeTenantStaysQuick(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("MigrationSet of %d devices took %v", len(devs), d)
 	}
-	// Each device brings its site, user and user group, the site policies for its model and the user group
-	// policies for its model. A user's devices are all of one model (u, u+1000, u+2000), so a user group's users
-	// have one model between them: 15 groups bring one of their 5 policies, 15 (models M5-M9) none.
-	eq(t, len(set), 60+3000+1000+30+500+15)
+	eq(t, len(set), 60+3000+500) // each device brings its site and the site policies for its model
 	start = time.Now()
 	PolicyGroups(g, g.Keys)
 	if d := time.Since(start); d > time.Second {
@@ -589,5 +579,5 @@ func TestAGlobalPolicyAppliesToEveryDeviceItFits(t *testing.T) {
 			ps = append(ps, x.ID)
 		}
 	}
-	eq(t, ps, []string{"pg", "ugp-bt"})
+	eq(t, ps, []string{"pg"})
 }

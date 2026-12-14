@@ -7,10 +7,13 @@ import (
 	"strings"
 )
 
+// Users are personal data and never asked for: not the list, not a device's user, not who uploaded a file
+// (TestNoRequestAsksForUsers).
+//
 // The GraphQL queries (checked by TestQueriesSelectWhatTheServerNeeds). Every paginated selection sets its
 // page size explicitly: roomData, lensTagsPaginated and deviceSearch default to 10 server-side.
 const (
-	QTenant = `query Q($tid: ID!) { tenant(id: $tid) { id name deviceCount memberCount region { id } } }`
+	QTenant = `query Q($tid: ID!) { tenant(id: $tid) { id name deviceCount region { id } } }`
 	QSites  = `query Q($tid: ID!, $cursor: Cursor! = "0") { tenant(id: $tid) {
   sites(first: 100, after: $cursor) {
     pageInfo { hasNextPage endCursor }
@@ -23,20 +26,16 @@ const (
   lensTagsPaginated(params: {limit: 100, cursor: $cursor}) {
     total pageInfo { hasNextPage endCursor }
     edges { node { id name deviceCount siteCount roomCount } } } } }`
-	QDevices      = `query Q($tok: String, $region: String!) { deviceSearch(params: {pageSize: 100, nextToken: $tok}, region: $region) { error pageInfo { hasNextPage nextToken totalCount } edges { node { id name hardwareFamily hardwareModel model { hardwareFamily { policyFamilyId } } site { id } room { id } lensTags { id } containers { id } groupMembership user { id: user_id } } } } }`
+	QDevices      = `query Q($tok: String, $region: String!) { deviceSearch(params: {pageSize: 100, nextToken: $tok}, region: $region) { error pageInfo { hasNextPage nextToken totalCount } edges { node { id name hardwareFamily hardwareModel model { hardwareFamily { policyFamilyId } } site { id } room { id } lensTags { id } containers { id } groupMembership } } } }`
 	QPolicies     = `query Q($tid: String!, $scope: PolicyDeploymentScope!) { getPolicies(tenantId: $tid, policyScope: $scope) { policyId name deviceId siteId groupId deviceModel policyFamilyId policyType policyDeploymentScope configurationAttributes { name currentValue paramArray { currentValue } param2DArray { currentValue } } } }`
 	QDeviceGroups = `query Q($tid: String!, $cursor: Cursor) {
   groups(tenantId: $tid, params: {limit: 100, cursor: $cursor}) {
     total pageInfo { hasNextPage endCursor }
     edges { node { id name deviceCount } } } }`
-	QUsers = `query Q($tid: ID!, $tids: String!, $cursor: Cursor) { tenant(id: $tid) {
-  users(first: 100, after: $cursor) {
-    count pageInfo { hasNextPage endCursor }
-    edges { node { user_id name email groups(tenantId: $tids) { id } } } } } }`
 	QUserGroups = `query Q($tid: String!) { userGroupsForTenant(tenantId: $tid) { id name description source policies { id name type priority } } }`
 	// The files on the Lens resource page (not their contents): after is an offset, not a cursor.
 	QResourceFiles = `query Q($tid: String, $after: Int) { getAllResourceFiles(tenantId: $tid, first: 100, after: $after) {
-  total pageInfo { hasNextPage } edges { node { fileName fileSize uploadedBy uploadedTime } } } }`
+  total pageInfo { hasNextPage } edges { node { fileName fileSize uploadedTime } } } }`
 )
 
 // PolicyScopes: getPolicies answers one scope per call. The whole PolicyDeploymentScope enum as introspected
@@ -398,11 +397,6 @@ func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error
 	if t["device_groups"], err = c.cursorPages(token, p, "device_groups", QDeviceGroups, []string{"groups"}, nil, nil); err != nil {
 		return nil, err
 	}
-	users, err := c.cursorPages(token, p, "users", QUsers, []string{"tenant", "users"}, nil, map[string]any{"tids": tid})
-	if err != nil {
-		return nil, err
-	}
-	t["users"] = users
 	p("user_groups", 0, 1)
 	if data, err = c.Post(token, QUserGroups, map[string]any{"tid": tid}); err != nil {
 		return nil, err
@@ -423,11 +417,6 @@ func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error
 	complete["resource_files"] = filesComplete
 	// getPolicies and userGroupsForTenant offer no pagination, so completeness cannot be shown
 	complete["policies"], complete["user_groups"] = false, false
-	// tenant.users can return fewer users than tenant.memberCount (live 2026-12-03: 2 of 4). That marks Users "?"
-	// rather than aborting; a device assigned to a user it hid shows that user as "(not in snapshot)".
-	mc, _ := tenant.Get("memberCount")
-	n, ok := mc.(json.Number)
-	complete["users"] = ok && isInt(n) && string(n) == strconv.Itoa(len(users))
 	dc, _ := tenant.Get("deviceCount")
 	if total == nil || !pyEqual(dc, total) { // no total reported proves nothing, even against a null deviceCount
 		if !allowCountMismatch {

@@ -2,8 +2,7 @@
   "tenant": {
     "id": "tenant-1",
     "name": "Fixture Tenant",
-    "deviceCount": 7,
-    "memberCount": 3
+    "deviceCount": 7
   },
   "sites": [
     {
@@ -100,10 +99,7 @@
       },
       "groupMembership": [
         "group-1"
-      ],
-      "user": {
-        "id": "user-1"
-      }
+      ]
     },
     {
       "id": "dev-orphan",
@@ -216,18 +212,6 @@
       "deviceCount": 1
     }
   ],
-  "users": [
-    {
-      "user_id": "user-1",
-      "name": "Ada",
-      "email": "ada@example.invalid",
-      "groups": [
-        {
-          "id": "ugrp-1"
-        }
-      ]
-    }
-  ],
   "user_groups": [
     {
       "id": "ugrp-1",
@@ -248,7 +232,6 @@
     {
       "fileName": "wallpaper.png",
       "fileSize": 24360,
-      "uploadedBy": "admin-1",
       "uploadedTime": "2026-05-22T14:54:22.768Z"
     }
   ],
@@ -259,7 +242,6 @@
     "devices": true,
     "policies": false,
     "device_groups": true,
-    "users": false,
     "user_groups": false,
     "resource_files": true
   }

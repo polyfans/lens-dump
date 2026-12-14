@@ -9,7 +9,7 @@ import (
 
 // Plural names each type in the page, in tree order.
 var Plural = [][2]string{{"Site", "Sites"}, {"Room", "Rooms"}, {"Tag", "Tags"}, {"Device", "Devices"},
-	{"Policy", "Policies"}, {"DeviceGroup", "Device groups"}, {"User", "Users"}, {"UserGroup", "User groups"},
+	{"Policy", "Policies"}, {"DeviceGroup", "Device groups"}, {"UserGroup", "User groups"},
 	{"ResourceFile", "Resource files"}}
 
 // Direction convention, the design's named anti-goal if inverted:
@@ -59,7 +59,7 @@ func MarksFor(selected string, needs, neededBy []Reached) map[string]string {
 // "?", exactly like its group header.
 func TenantLine(tenant Obj, counts map[string]int, incomplete map[string]bool) string {
 	var parts []string
-	for _, t := range []string{"Device", "Site", "Room", "Tag", "Policy", "DeviceGroup", "User", "UserGroup", "ResourceFile"} {
+	for _, t := range []string{"Device", "Site", "Room", "Tag", "Policy", "DeviceGroup", "UserGroup", "ResourceFile"} {
 		if n, ok := counts[t]; ok {
 			q := ""
 			if incomplete[t] {
