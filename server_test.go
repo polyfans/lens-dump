@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -272,6 +273,7 @@ type tickResp struct {
 	MayBeIncomplete bool
 	Path, Blocked   string
 	SaveError       string
+	Error           string
 }
 
 func decodeTick(t *testing.T, w *httptest.ResponseRecorder) tickResp {
@@ -357,16 +359,6 @@ func TestExportFilenameIsSafe(t *testing.T) {
 	}
 }
 
-func TestRecordShowsItsMigrationStatus(t *testing.T) {
-	h := fixtureHandler(t)
-	post(t, h, "/tok/api/tick", "application/json", "", tickDev1)
-	var r struct{ Migration string }
-	getJSON(t, h, "/tok/api/record?key=Site:site-a", &r)
-	eq(t, r.Migration, "needed by Device-42")
-	getJSON(t, h, "/tok/api/record?key=Room:room-unrelated", &r)
-	eq(t, r.Migration, "")
-}
-
 func TestPageHasCheckboxesAndExport(t *testing.T) {
 	p := page(t)
 	for _, want := range []string{`type = "checkbox"`, `"api/tick"`, `"api/export"`, `"api/migration"`, `<button id="export" type="button">Export</button>`} {
@@ -416,5 +408,25 @@ func TestPageRendersNestedGroupsToAnyDepth(t *testing.T) {
 	p := page(t)
 	if !strings.Contains(p, "g.groups.flatMap(allKeys)") || !strings.Contains(p, "build(s)") || strings.Contains(p, "families") {
 		t.Error("page does not render view groups recursively")
+	}
+}
+
+// A group box sends every key under it at once: 3000 devices are about 140 KB of keys.
+func TestAGroupTickOfThousandsOfKeysIsTaken(t *testing.T) {
+	keys := make([]string, 3000)
+	for i := range keys {
+		keys[i] = fmt.Sprintf(`"Device:%08d-0000-4000-8000-000000000000"`, i)
+	}
+	body := `{"keys":[` + strings.Join(keys, ",") + `],"ticked":false}`
+	eq(t, post(t, fixtureHandler(t), "/tok/api/tick", "application/json", "", body).Code, 200)
+}
+
+// A refused change says why, or the box just snaps back.
+func TestARefusedTickSaysWhy(t *testing.T) {
+	w := post(t, fixtureHandler(t), "/tok/api/tick", "application/json", "", `{"keys":["Device:nope"],"ticked":true}`)
+	eq(t, w.Code, 409)
+	eq(t, decodeTick(t, w).Error, "Device:nope is not in the data")
+	if !strings.Contains(string(indexHTML), "new Error(m.error)") {
+		t.Fatal("the page does not show why a tick was refused")
 	}
 }

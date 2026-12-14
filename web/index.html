@@ -94,7 +94,7 @@ footer { padding: 6px 12px; border-top: 1px solid var(--line); color: var(--dim)
   <section id="left">
     <input id="filter" type="search" placeholder="filter by name… ( / )" autocomplete="off" spellcheck="false" aria-label="filter by name">
     <div id="migration"><span id="mig-count"></span><button id="export" type="button">Export</button><button id="untick-all" type="button" disabled>Untick all</button><span id="mig-msg"></span><div id="mig-missing"></div></div>
-    <div id="tree" role="tree"></div>
+    <div id="tree"></div>
   </section>
   <div id="right">
     <section class="pane" id="detail"><span class="dim">select a record</span></section>
@@ -231,7 +231,7 @@ async function send(body) {
   if (r.status !== 200 && r.status !== 409) { showError(new Error("api/tick: HTTP " + r.status)); applyTicks(); return; }
   const m = await r.json(); // a refused change (409) still answers with the state, so the boxes snap back
   if (seq !== state.tickSeq) return; // an older answer must not overwrite a newer one
-  showError(null);
+  showError(r.status === 409 && m.error ? new Error(m.error) : null);
   state.migration = m;
   drawMigration();
 }

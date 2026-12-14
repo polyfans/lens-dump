@@ -33,19 +33,18 @@ func (g *Graph) MigrationSet(selected []string) []Included {
 	for k := range isSel {
 		_, reach[k] = g.closure([]string{k})
 	}
-	for i := range out {
-		s := out[i].Key
-		if !isSel[s] {
-			out[i].Implied = true
-			continue
-		}
-		// Implied only by a tick that s does not itself pull in: in a containment cycle neither side locks the
-		// other, so ticking dev-x keeps its own box free and ticking both leaves a way out.
-		for t := range isSel {
-			if t != s && reach[t][s] && !reach[s][t] {
-				out[i].Implied = true
+	// A tick is implied only by a tick that it does not itself pull in: in a containment cycle neither side locks
+	// the other, so ticking dev-x keeps its own box free and ticking both leaves a way out.
+	implied := map[string]bool{}
+	for t := range isSel {
+		for s := range reach[t] {
+			if s != t && isSel[s] && !reach[s][t] {
+				implied[s] = true
 			}
 		}
+	}
+	for i := range out {
+		out[i].Implied = !isSel[out[i].Key] || implied[out[i].Key]
 	}
 	return out
 }
@@ -151,7 +150,10 @@ func (g *Graph) MigrationMayBeIncomplete(set []Included) bool {
 // TicksDocument is the migration section / migration.json: only "selected" is read back, "included" is
 // recomputed from the data each time, so implied ticks always match it.
 func (g *Graph) TicksDocument(selected []string) Obj {
-	set := g.MigrationSet(selected)
+	return g.ticksDocument(selected, g.MigrationSet(selected))
+}
+
+func (g *Graph) ticksDocument(selected []string, set []Included) Obj {
 	id, _ := g.Tenant.Get("id")
 	name, _ := g.Tenant.Get("name")
 	sel := []any{}
@@ -243,6 +245,17 @@ type Ticks struct {
 	// What the file held when it was last read or written: a save never overwrites anything else.
 	onDisk       []byte
 	onDiskExists bool
+	// The migration set of setFor: worked out again only when the ticks change.
+	set    []Included
+	setFor []string
+}
+
+// migration is the migration set of the ticks; the caller holds mu.
+func (t *Ticks) migration() []Included {
+	if t.set == nil || !slices.Equal(t.setFor, t.selected) {
+		t.set, t.setFor = t.g.MigrationSet(t.selected), slices.Clone(t.selected)
+	}
+	return t.set
 }
 
 type TickState struct {
@@ -350,7 +363,7 @@ func (t *Ticks) Set(key string, on bool) error {
 	case i < 0:
 		return fmt.Errorf("%s is not ticked", key)
 	default:
-		for _, x := range t.g.MigrationSet(t.selected) {
+		for _, x := range t.migration() {
 			if x.Key == key && x.Implied {
 				return fmt.Errorf("%s is pulled in by another ticked record and stays in", key)
 			}
@@ -415,7 +428,7 @@ func (t *Ticks) save() error {
 // fileBytes is what the ticks file holds now; the caller holds mu.
 func (t *Ticks) fileBytes() []byte {
 	if !t.inSnapshot {
-		return EncodePython(t.g.TicksDocument(t.selected))
+		return EncodePython(t.g.ticksDocument(t.selected, t.migration()))
 	}
 	return t.snapshotBytes()
 }
@@ -424,7 +437,7 @@ func (t *Ticks) snapshotBytes() []byte {
 	s := *t.snap
 	s.Migration = nil // a snapshot with nothing ticked stays byte-identical to the Python version's
 	if len(t.selected) > 0 {
-		s.Migration = t.g.TicksDocument(t.selected)
+		s.Migration = t.g.ticksDocument(t.selected, t.migration())
 	}
 	return s.JSON()
 }
@@ -439,6 +452,6 @@ func (t *Ticks) Export() []byte {
 func (t *Ticks) State() TickState {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	set := t.g.MigrationSet(t.selected)
+	set := t.migration()
 	return TickState{append([]string{}, t.selected...), set, t.g.MigrationMayBeIncomplete(set), t.path, t.blocked, t.saveError}
 }

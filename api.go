@@ -27,8 +27,14 @@ var (
 // Redact replaces each non-empty secret with *** and caps the result at max runes.
 func Redact(text string, secrets []string, max int) string {
 	for _, s := range secrets {
-		if s != "" {
-			text = strings.ReplaceAll(text, s, "***")
+		if s == "" {
+			continue
+		}
+		// Also as a JSON string echoes it: < > & as \u003c..., and / perhaps as \/.
+		js, _ := json.Marshal(s)
+		esc := string(js[1 : len(js)-1])
+		for _, form := range []string{s, esc, strings.ReplaceAll(esc, "/", `\/`)} {
+			text = strings.ReplaceAll(text, form, "***")
 		}
 	}
 	if r := []rune(text); len(r) > max {

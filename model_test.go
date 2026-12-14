@@ -628,3 +628,8 @@ func TestAPolicyNeedsTheResourceFilesItsSettingsName(t *testing.T) {
 		t.Fatal("a policy can depend on a resource file: its used-by must say may be incomplete")
 	}
 }
+
+// A user group's policies point at it (BuildGraph adds them, not an edge rule).
+func TestAUserGroupCanBeNeededByAPolicy(t *testing.T) {
+	eq(t, DependentTypes["UserGroup"]["Policy"], true)
+}

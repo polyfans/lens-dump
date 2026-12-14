@@ -114,7 +114,7 @@ func cascade(direction string, reached []Reached, incomplete map[string]bool, se
 }
 
 // record is everything the page draws for one selection: detail rows, both cascades and the tree marks.
-func record(g *Graph, ticks *Ticks, k string) any {
+func record(g *Graph, k string) any {
 	r := g.Records[k]
 	needs, neededBy := g.Needs(k), g.NeededBy(k)
 	inc := g.IncompleteTypes()
@@ -125,17 +125,7 @@ func record(g *Graph, ticks *Ticks, k string) any {
 		"needs":     cascade("needs", needs, inc, r.Type),
 		"usedBy":    cascade("used by", neededBy, inc, r.Type),
 		"marks":     MarksFor(k, needs, neededBy),
-		"migration": migrationWhy(ticks, k),
 	}
-}
-
-func migrationWhy(ticks *Ticks, k string) string {
-	for _, x := range ticks.State().Included {
-		if x.Key == k {
-			return x.Why
-		}
-	}
-	return ""
 }
 
 type includedJSON struct {
@@ -148,14 +138,22 @@ type includedJSON struct {
 	Implied bool   `json:"implied"`
 }
 
-func tickState(t *Ticks) any {
+// tickState is the ticks for the page; refused names why a change was refused.
+func tickState(t *Ticks, refused error) any {
 	st := t.State()
 	inc := []includedJSON{}
 	for _, x := range st.Included {
 		inc = append(inc, includedJSON{x.Key, x.Type, x.ID, x.Name, x.Why, x.Missing, x.Implied})
 	}
 	return map[string]any{"selected": st.Selected, "included": inc, "mayBeIncomplete": st.MayBeIncomplete,
-		"path": st.Path, "blocked": st.Blocked, "saveError": st.SaveError}
+		"path": st.Path, "blocked": st.Blocked, "saveError": st.SaveError, "error": errText(refused)}
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // safeName keeps [A-Za-z0-9._-] of a tenant name for a download file name; anything else becomes "-".
@@ -221,13 +219,13 @@ func NewHandler(g *Graph, ticks *Ticks, token string, port int) http.Handler {
 				http.NotFound(w, r)
 				return
 			}
-			body = record(g, ticks, k)
+			body = record(g, k)
 		case "api/migration":
 			if r.Method != http.MethodGet {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			body = tickState(ticks)
+			body = tickState(ticks, nil)
 		case "api/tick":
 			if r.Method != http.MethodPost {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -242,7 +240,8 @@ func NewHandler(g *Graph, ticks *Ticks, token string, port int) http.Handler {
 				Keys   []string `json:"keys"` // a group box or "Untick all": one change, one save
 				Ticked bool     `json:"ticked"`
 			}
-			if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+			// A group box sends every key under it: about 50 bytes a record.
+			if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&req); err != nil {
 				http.Error(w, "bad request", http.StatusBadRequest)
 				return
 			}
@@ -251,10 +250,11 @@ func NewHandler(g *Graph, ticks *Ticks, token string, port int) http.Handler {
 			if req.Keys != nil {
 				set = func() error { return ticks.SetMany(req.Keys, req.Ticked) }
 			}
+			var refused error
 			if err := set(); err != nil && !errors.Is(err, errNotSaved) {
-				status = http.StatusConflict
+				status, refused = http.StatusConflict, err
 			}
-			body = tickState(ticks)
+			body = tickState(ticks, refused)
 		case "api/export":
 			name, _ := g.Tenant.Get("name")
 			fn := safeName(pyStr(name))

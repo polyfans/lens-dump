@@ -2,11 +2,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func whys(set []Included) map[string]string {
@@ -512,4 +514,80 @@ func TestSetManyRefusesAllWhenOneKeyCannotBeTicked(t *testing.T) {
 		t.Fatal("an unknown key was accepted")
 	}
 	eq(t, len(tk.State().Selected), 0)
+}
+
+// largeTenant: 3000 devices of 10 models over 60 sites, 1000 users in 30 user groups with 5 policies each, and
+// 500 site policies: the size a migration must stay usable at.
+func largeTenant(t *testing.T) *Graph {
+	var sites, devs, users, ugs, pols []string
+	for i := 0; i < 60; i++ {
+		sites = append(sites, fmt.Sprintf(`{"id": "s%d", "name": "s%d"}`, i, i))
+	}
+	for i := 0; i < 3000; i++ {
+		devs = append(devs, fmt.Sprintf(`{"id": "d%d", "name": "d%d", "hardwareModel": "M%d", "site": {"id": "s%d"}, `+
+			`"user": {"id": "u%d"}, "model": {"hardwareFamily": {"policyFamilyId": "F%d"}}}`, i, i, i%10, i%60, i%1000, i%10%3))
+	}
+	for i := 0; i < 1000; i++ {
+		users = append(users, fmt.Sprintf(`{"user_id": "u%d", "name": "u%d", "groups": [{"id": "g%d"}]}`, i, i, i%30))
+	}
+	for i := 0; i < 30; i++ {
+		var ps []string
+		for j := 0; j < 5; j++ {
+			ps = append(ps, fmt.Sprintf(`{"id": "gp%d-%d", "name": "M%d Device User Group(g%d) Policy", "type": "user_group"}`, i, j, j, i))
+		}
+		ugs = append(ugs, fmt.Sprintf(`{"id": "g%d", "name": "g%d", "policies": [%s]}`, i, i, strings.Join(ps, ", ")))
+	}
+	for i := 0; i < 500; i++ {
+		pols = append(pols, fmt.Sprintf(`{"policyId": "p%d", "name": "p%d", "policyDeploymentScope": "SITE", "siteId": "s%d", "deviceModel": "M%d"}`, i, i, i%60, i%10))
+	}
+	rows := func(l []string) string { return "[" + strings.Join(l, ", ") + "]" }
+	return mustGraph(t, edited(t, "set", "sites", rows(sites), "set", "devices", rows(devs), "set", "users", rows(users),
+		"set", "user_groups", rows(ugs), "set", "policies", rows(pols)))
+}
+
+// Ticking every device of a 3000-device tenant took 35 s, and every later click as long again.
+func TestAMigrationOfALargeTenantStaysQuick(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large tenant")
+	}
+	g := largeTenant(t)
+	var devs []string
+	for _, k := range g.Keys {
+		if g.Records[k].Type == "Device" {
+			devs = append(devs, k)
+		}
+	}
+	start := time.Now()
+	set := g.MigrationSet(devs)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("MigrationSet of %d devices took %v", len(devs), d)
+	}
+	// Each device brings its site, user and user group, the site policies for its model and the user group
+	// policies for its model. A user's devices are all of one model (u, u+1000, u+2000), so a user group's users
+	// have one model between them: 15 groups bring one of their 5 policies, 15 (models M5-M9) none.
+	eq(t, len(set), 60+3000+1000+30+500+15)
+	start = time.Now()
+	PolicyGroups(g, g.Keys)
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("PolicyGroups took %v", d)
+	}
+}
+
+// A GLOBAL policy names no device, site or group: it applies to every device of the tenant, or of the model or
+// family it names.
+func TestAGlobalPolicyAppliesToEveryDeviceItFits(t *testing.T) {
+	g := policyGraph(t, `[{"policyId": "pg", "policyDeploymentScope": "GLOBAL"},
+		{"policyId": "pg-x52", "policyDeploymentScope": "GLOBAL", "deviceModel": "Studio X52"},
+		{"policyId": "pg-avp", "policyDeploymentScope": "GLOBAL", "policyFamilyId": "Android Video Platform Group"}]`,
+		`[{"id": "dev-x52", "name": "dev-x52", "hardwareModel": "Studio X52", "model": {"hardwareFamily": {"policyFamilyId": "Android Video Platform Group"}}}]`)
+	eq(t, len(g.Deps["Policy:pg"]), 8) // the fixture's 7 devices and dev-x52
+	eq(t, dsts(g.Deps["Policy:pg-x52"]), map[string]string{"Device:dev-x52": "policyDeploymentScope"})
+	eq(t, dsts(g.Deps["Policy:pg-avp"]), map[string]string{"Device:dev-x52": "policyDeploymentScope"})
+	var ps []string
+	for _, x := range g.MigrationSet([]string{"Device:dev-1"}) {
+		if x.Type == "Policy" {
+			ps = append(ps, x.ID)
+		}
+	}
+	eq(t, ps, []string{"pg", "ugp-bt"})
 }

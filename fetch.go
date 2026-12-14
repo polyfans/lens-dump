@@ -429,7 +429,7 @@ func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error
 	n, ok := mc.(json.Number)
 	complete["users"] = ok && isInt(n) && string(n) == strconv.Itoa(len(users))
 	dc, _ := tenant.Get("deviceCount")
-	if !pyEqual(dc, total) {
+	if total == nil || !pyEqual(dc, total) { // no total reported proves nothing, even against a null deviceCount
 		if !allowCountMismatch {
 			return nil, fetchFail(fmt.Sprintf("tenant reports %s devices but deviceSearch reports %s; "+
 				"check that the credentials cover the whole tenant", pyStr(dc), pyStr(total)))

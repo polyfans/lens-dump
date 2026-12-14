@@ -237,6 +237,10 @@ func TestRedact(t *testing.T) {
 	if got := Redact("üüü", nil, 2); got != "üü" {
 		t.Fatal(got)
 	}
+	// A server that echoes a secret inside JSON escapes its / and its < > &.
+	if got := Redact(`{"e": "a\/b\u003cc"}`, []string{"a/b<c"}, 500); got != `{"e": "***"}` {
+		t.Fatal(got)
+	}
 }
 
 func TestErrorsRedactTheSecretAsTheFormEncodedIt(t *testing.T) {

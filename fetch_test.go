@@ -392,6 +392,10 @@ func TestDeviceCountMismatch(t *testing.T) {
 	}
 	f = lens(map[string][]any{"deviceSearch": {devPage([]string{"dev-1", "dev-2"}, nil, false, nil, nil)}})
 	failRun(t, f, "deviceSearch reports None")
+	// Two missing counts agree on nothing: the server reported no total, so nothing is proven.
+	f = lens(map[string][]any{"deviceSearch": {devPage([]string{"dev-1", "dev-2"}, nil, false, nil, nil)}})
+	f.tenant.(m)["deviceCount"] = nil
+	failRun(t, f, "tenant reports None devices but deviceSearch reports None")
 }
 
 func TestFetchAllRefusesATenantWithoutARegion(t *testing.T) {

@@ -40,6 +40,10 @@ type Graph struct {
 	Deps, Rdeps map[string][]Edge
 	Complete    map[string]bool
 	Tenant      Obj // {id, name, ...} as fetched: what the page names the data source with
+	// Every device model of the tenant (Device.hardwareModel, Policy.deviceModel), and the family of the
+	// tenant's devices of a model (the lowest device key's): built once, PolicyModel and PolicyFamily read them.
+	models      []string
+	modelFamily map[string]string
 }
 
 // How an edge field holds its target ids.
@@ -89,6 +93,7 @@ func init() {
 		DependentTypes[r.dst][r.src] = true
 	}
 	DependentTypes["ResourceFile"]["Policy"] = true // fileEdges: by file name, not in RefTypes
+	DependentTypes["UserGroup"]["Policy"] = true    // a user group's policies: BuildGraph, not in RefTypes
 }
 
 // settingValues is every value a policy's settings hold, with the setting's name: plain, list and table values.
@@ -226,6 +231,25 @@ func (g *Graph) add(typ string, raw Obj, idf string) string {
 	return k
 }
 
+func (g *Graph) indexModels() {
+	g.modelFamily = map[string]string{}
+	seen, famKey := map[string]bool{}, map[string]string{}
+	for _, k := range g.Keys {
+		r := g.Records[k]
+		m := text(r.Raw, map[string]string{"Device": "hardwareModel", "Policy": "deviceModel"}[r.Type])
+		if m == "" {
+			continue
+		}
+		if !seen[m] {
+			seen[m] = true
+			g.models = append(g.models, m)
+		}
+		if f := deviceFamily(r); r.Type == "Device" && f != "" && (famKey[m] == "" || k < famKey[m]) {
+			famKey[m], g.modelFamily[m] = k, f
+		}
+	}
+}
+
 func BuildGraph(s *Snapshot) (*Graph, error) {
 	g := &Graph{Records: map[string]*Record{}, Deps: map[string][]Edge{}, Rdeps: map[string][]Edge{}}
 	for _, pt := range PluralToType {
@@ -272,6 +296,7 @@ func BuildGraph(s *Snapshot) (*Graph, error) {
 			g.Rdeps[k] = append(g.Rdeps[k], e)
 		}
 	}
+	g.indexModels()
 	for _, k := range g.Keys {
 		rec := g.Records[k]
 		for _, r := range edgeRules {
@@ -319,6 +344,18 @@ func BuildGraph(s *Snapshot) (*Graph, error) {
 				e := Edge{k, dst, ne.field}
 				g.Deps[k] = append(g.Deps[k], e)
 				g.Rdeps[dst] = append(g.Rdeps[dst], e)
+			}
+		}
+	}
+	// A GLOBAL policy names no device, site or group: assumed (none seen live) to apply to every device it fits.
+	for _, k := range g.Keys {
+		if p := g.Records[k]; p.Type == "Policy" && text(p.Raw, "policyDeploymentScope") == "GLOBAL" {
+			for _, dk := range g.Keys {
+				if d := g.Records[dk]; d.Type == "Device" && g.fits(p, d) {
+					e := Edge{k, dk, "policyDeploymentScope"}
+					g.Deps[k] = append(g.Deps[k], e)
+					g.Rdeps[dk] = append(g.Rdeps[dk], e)
+				}
 			}
 		}
 	}

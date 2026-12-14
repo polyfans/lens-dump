@@ -279,9 +279,8 @@ func (g *Graph) PolicyModel(p *Record) string {
 		return ""
 	}
 	best := ""
-	for _, r := range g.Records {
-		m := map[string]string{"Device": "hardwareModel", "Policy": "deviceModel"}[r.Type]
-		if m = text(r.Raw, m); len(m) > len(best) && strings.HasPrefix(p.Name, m+" ") {
+	for _, m := range g.models {
+		if len(m) > len(best) && strings.HasPrefix(p.Name, m+" ") {
 			best = m
 		}
 	}
@@ -297,20 +296,7 @@ func (g *Graph) PolicyFamily(p *Record) string {
 	if d := g.policyDevice(p); d != nil && deviceFamily(d) != "" {
 		return deviceFamily(d)
 	}
-	m := g.PolicyModel(p)
-	if m == "" {
-		return ""
-	}
-	var devs []string
-	for k, r := range g.Records {
-		if r.Type == "Device" && text(r.Raw, "hardwareModel") == m && deviceFamily(r) != "" {
-			devs = append(devs, k)
-		}
-	}
-	if len(devs) == 0 {
-		return ""
-	}
-	return deviceFamily(g.Records[slices.Min(devs)]) // the same one every run
+	return g.modelFamily[g.PolicyModel(p)] // the lowest device key's: the same one every run
 }
 
 // PolicyGroups nests policy keys under where they are assigned (PolicyLevels), then the device family and model
