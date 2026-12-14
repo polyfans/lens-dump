@@ -19,7 +19,8 @@ Go 1.27 oder neuer. Mehr braucht es nicht: Die Windows- und macOS-Programme werd
 `.forgejo/workflows/release.yml` auf der Forgejo-Instanz: Es lässt die Tests laufen, baut die drei Programme und
 veröffentlicht sie mit einer `SHA256SUMS`-Datei als Release dieses Tags; `--version` gibt dann den Tag aus. Dafür braucht es einen Forgejo-Actions-Runner;
 der Workflow verlangt das Label `docker`. Push den Tag, statt das Release vorher in der Weboberfläche anzulegen: Der
-Workflow legt das Release selbst an und schlägt fehl, wenn es zu dem Tag schon eins gibt.
+Workflow legt das Release selbst an und ersetzt eins, das es zu dem Tag schon gibt, samt Notizen und Dateien. Einen
+fehlgeschlagenen Lauf kannst du also einfach neu starten.
 
 ## Zugangsdaten
 

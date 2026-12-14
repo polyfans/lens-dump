@@ -20,4 +20,5 @@ jobs:
       - uses: actions/forgejo-release@v2.13.4
         with:
           direction: upload
+          override: true # a re-run replaces the release of this tag (a draft left by a failed upload too), or it fails with 409
           release-dir: dist/release

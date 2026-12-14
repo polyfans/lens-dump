@@ -19,7 +19,8 @@ Go 1.27 or later. Nothing else is needed: Windows and macOS binaries cross-compi
 `.forgejo/workflows/release.yml` on the Forgejo instance: it runs the tests, builds the three binaries and
 publishes them with a `SHA256SUMS` file as the release of that tag; `--version` prints the tag. It needs a Forgejo Actions runner; the
 workflow asks for the label `docker`. Push the tag rather than creating the release in the web UI first: the
-workflow creates the release itself and fails if one with that tag already exists.
+workflow creates the release itself and replaces one that already exists for that tag, its notes and files included, so a
+failed run can simply be re-run.
 
 ## Credentials
 
