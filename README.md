@@ -45,7 +45,8 @@ a device out (see *Proxy*, *Devices the API refuses*), also writes `lens-dump-er
 API request with its time, step and page size, the HTTP status, how long it took, the API's cost headers (or `missing`),
 and the API's error messages, codes and field paths. After an `Authorization failed` it also asks the API what is left
 of the cost balance (`calculateQueryCost`) and logs the answer. The log holds no credentials, tokens or tenant ID, and
-of the records only the ids of devices the API refused, so it can be sent to whoever helps find the cause.
+of the records only the ids of devices the API refused. It does hold the API's error messages word for word: those seen
+so far name no record, but have a look before you send the log to whoever helps find the cause.
 
 **Disclaimer:** every start shows the disclaimer above, in German and English, and goes on only after `yes` (or `y`, `ja`, `j`), also when it opens a snapshot file. With `no` (or `n`, `nein`), or no input at all, it stops before it opens, fetches or serves anything. The answer is not remembered. `--help` and `--version` do not ask.
 

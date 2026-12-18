@@ -46,7 +46,9 @@ oder musste er ein Gerät auslassen (siehe *Proxy*, *Geräte, die die API verwei
 den Kosten-Headern der API (oder `missing`) und den Fehlermeldungen, Codes und Feldpfaden der API. Nach einem
 `Authorization failed` fragt es die API außerdem, was vom Kostenguthaben übrig ist (`calculateQueryCost`), und schreibt
 die Antwort mit ins Log. Das Log enthält keine Zugangsdaten, Tokens oder Tenant-ID und von den Datensätzen nur die IDs
-der Geräte, die die API verweigert hat; du kannst es also an jemanden schicken, der bei der Ursachensuche hilft.
+der Geräte, die die API verweigert hat. Es enthält aber die Fehlermeldungen der API im Wortlaut: Die bisher gesehenen
+nennen keinen Datensatz, wirf trotzdem einen Blick hinein, bevor du das Log an jemanden schickst, der bei der
+Ursachensuche hilft.
 
 **Haftungsausschluss:** Jeder Start zeigt den Haftungsausschluss von oben auf Deutsch und Englisch und geht erst nach `yes` (oder `y`, `ja`, `j`) weiter, auch beim Öffnen einer Snapshot-Datei. Bei `no` (oder `n`, `nein`) oder ganz ohne Eingabe endet das Programm, bevor es etwas öffnet, lädt oder bereitstellt. Die Antwort wird nicht gespeichert. `--help` und `--version` fragen nicht.
 

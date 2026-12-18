@@ -132,11 +132,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		snap, err = c.FetchAll(progress, *allowMismatch)
 		if err != nil || len(c.Refused) > 0 {
 			// Every request and what came back, for whoever has to find out why: no credentials or tokens, and of
-			// the records only the ids of devices the API refused.
+			// the records only the ids of devices the API refused. The API's error messages are kept as sent.
 			p := filepath.Join(filepath.Dir(defaultMigrationPath(exePath())), "lens-dump-error.log")
 			if werr := writeAtomic(p, []byte(strings.Join(c.Log, "\n")+"\n")); werr == nil {
 				fmt.Fprintf(stdout, "lens-dump: the requests and the API's answers are logged in %s\n"+
-					"(no credentials or tokens; of the records only the ids of refused devices): send that file along\n", p)
+					"(no credentials or tokens; the ids of refused devices, and the API's error messages as it sent them:\n"+
+					"have a look before you send that file along)\n", p)
 			}
 		}
 		if err != nil {
