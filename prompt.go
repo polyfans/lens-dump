@@ -13,7 +13,10 @@ import (
 )
 
 // Config is the three credentials of a live run, typed at start and kept in memory only.
-type Config struct{ ClientID, ClientSecret, TenantID string }
+type Config struct {
+	ClientID, ClientSecret, TenantID string
+	Insecure                         bool // --insecure: TLS certificates are not checked
+}
 
 // asker reads one answer per prompt; hidden answers are not shown.
 type asker interface {

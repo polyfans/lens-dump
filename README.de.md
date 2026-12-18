@@ -55,6 +55,7 @@ Das Programm ist nicht signiert, daher kann Windows SmartScreen beim ersten Mal 
 | `--snapshot DATEI` | einen gespeicherten Snapshot laden statt neu zu laden. Die oberste Zeile der Seite nennt den Tenant, aus dem der Snapshot stammt |
 | `--save-snapshot DATEI` | die geladenen Rohdaten als JSON schreiben, nur für dich lesbar (geht auch zusammen mit `--snapshot`, um einen zu kopieren). Die Haken werden ab dann darin gespeichert |
 | `--allow-count-mismatch` | siehe *Erster Lauf*: bei abweichender Geräteanzahl weitermachen und Geräte als unvollständig markieren |
+| `--insecure` | TLS-Zertifikate nicht prüfen, für ein Netz, das TLS aufbricht; siehe *Proxy* |
 | `--no-browser` | keinen Browser öffnen, nur die URL ausgeben (für eine Remote-Shell oder wenn das Öffnen nicht klappt) |
 | `--migration DATEI` | wo die Migrationshaken gespeichert werden; siehe *Datensätze für eine Migration markieren* |
 | `--version` | die Version (den Release-Tag) ausgeben und beenden |
@@ -142,6 +143,26 @@ Ein Snapshot ohne Haken hat keinen Abschnitt `migration`, dasselbe Format wie ä
 ## Proxy
 
 Das Programm nutzt den Proxy aus `HTTPS_PROXY` / `HTTP_PROXY` (und `NO_PROXY`), falls gesetzt. Sonst nutzt es unter Windows den Proxy aus den Windows-Interneteinstellungen (`ProxyEnable`, `ProxyServer`, `ProxyOverride`). Automatische Konfigurationsskripte (PAC-Dateien, "Setupskript verwenden") werden **nicht** unterstützt: In so einem Netz vor dem Start `HTTPS_PROXY=http://proxy:port` setzen. Scheitert die erste Verbindung, nennt die Fehlermeldung den benutzten Proxy, oder "(no proxy found)".
+
+**Netze, die TLS aufbrechen** (TLS-Inspektion), zeigen statt des Lens-Zertifikats ihr eigenes. Vertraut dein Rechner
+diesem Zertifikat nicht, scheitert schon die erste Verbindung mit `certificate signed by unknown authority` (oder einem
+ähnlichen Zertifikatsfehler) und dem Hinweis `see --insecure`. `--insecure` schaltet die Zertifikatsprüfung für den
+Token-Austausch und jede Abfrage ab und sagt das in der Konsole, bevor es nach den Zugangsdaten fragt. **Wer die
+Inspektion betreibt, kann dann das Client Secret und jeden Datensatz mitlesen**, und ebenso jeder andere auf dem Weg:
+Nutze es nur in einem Netz, dessen Inspektion du vertraust, und nur so lange wie nötig. Besser ist, das
+Stammzertifikat der Inspektion auf deinem Rechner zu installieren (auf verwalteten Windows-PCs macht das meist die IT);
+dann geht es ohne `--insecure`.
+
+**Kostenlimit für Abfragen.** Die API bepreist jede Abfrage nach Größe und Tiefe
+([Query Cost Model](https://api.lens.poly.com/docs/graphql/getting-started#query-cost-model)): Eine Abfrage darf
+höchstens 10.000 Punkte kosten, alle zusammen 100.000 Punkte pro 60 Sekunden. Jede Antwort sagt, was die Abfrage
+gekostet hat und was noch übrig ist. lens-dump nutzt das: Vor einer Abfrage, die der Rest des Guthabens dieser Minute
+nicht bezahlen kann, wartet es auf das Zurücksetzen. Wird eine Abfrage trotzdem wegen des Guthabens abgelehnt (HTTP 429,
+oder ein Fehler, der von Rate-Limit, Query-Kosten oder Drosselung spricht), wartet es auf das Zurücksetzen und sendet
+sie erneut, höchstens 5-mal. Kostet eine einzelne Abfrage mehr als 10.000 Punkte (`GraphQL query cost of … exceeds
+maximum cost limit of 10000 points`), hilft Warten nicht: lens-dump halbiert die Seitengröße dieser Abfrage und fragt
+erneut, bis sie passt. Die Konsole sagt es jedes Mal an (`API rate limit reached (…); waiting 13s, then asking again`).
+Ein großer Tenant braucht so ein paar Minuten länger, scheitert daran aber nicht mehr.
 
 ## Erster Lauf
 

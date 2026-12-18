@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -286,4 +288,175 @@ func TestTimeoutsArePerStepNotPerRequest(t *testing.T) {
 	if c.HTTP.Timeout != 0 && c.HTTP.Timeout < 5*Timeout {
 		t.Fatal("whole-request cap", c.HTTP.Timeout)
 	}
+}
+
+// A network that inspects TLS shows its own certificate: refused, with a hint, unless --insecure says otherwise.
+func TestInsecureSkipsTheCertificateCheckAndOnlyThen(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"access_token":"tok"}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(testCfg)
+	c.TokenURL = srv.URL
+	_, err := c.FetchToken()
+	if m := apiErr(t, err); !strings.Contains(m, "certificate") || !strings.Contains(m, "--insecure") {
+		t.Fatal(m)
+	}
+	cfg := testCfg
+	cfg.Insecure = true
+	c = NewClient(cfg)
+	c.TokenURL = srv.URL
+	if tok, err := c.FetchToken(); err != nil || tok != "tok" {
+		t.Fatal(tok, err)
+	}
+}
+
+// rateLimited answers the first n requests with a rate-limit reply, then with data.
+func rateLimited(n int, status int, header, body string) func(http.ResponseWriter, *http.Request, string) {
+	calls := 0
+	return func(w http.ResponseWriter, _ *http.Request, _ string) {
+		if calls++; calls <= n {
+			if header != "" {
+				w.Header().Set("Retry-After", header)
+			}
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+			return
+		}
+		io.WriteString(w, `{"data":{"x":1}}`)
+	}
+}
+
+func noSleep(t *testing.T) *[]time.Duration {
+	var waits []time.Duration
+	old := sleep
+	sleep = func(d time.Duration) { waits = append(waits, d) }
+	t.Cleanup(func() { sleep = old })
+	return &waits
+}
+
+// The API limits the query cost per minute: wait for the limit to reset and ask again, saying so.
+func TestARateLimitedRequestWaitsAndIsSentAgain(t *testing.T) {
+	waits := noSleep(t)
+	c, s := fakeServer(t, rateLimited(2, 200, "", `{"errors":[{"message":"Query cost limit exceeded, try again later"}],"data":null}`))
+	var said []string
+	c.OnWait = func(d time.Duration, why string) { said = append(said, fmt.Sprint(d, " ", why)) }
+	if _, err := c.Post("tok", qStub, nil); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, s.n(), 3)
+	eq(t, *waits, []time.Duration{RateWait, RateWait})
+	eq(t, said, []string{"1m1s Query cost limit exceeded, try again later", "1m1s Query cost limit exceeded, try again later"})
+}
+
+func TestAnHTTP429WaitsAsLongAsTheServerSays(t *testing.T) {
+	waits := noSleep(t)
+	c, _ := fakeServer(t, rateLimited(1, 429, "7", `Too Many Requests`))
+	if _, err := c.Post("tok", qStub, nil); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, *waits, []time.Duration{7 * time.Second})
+	waits = noSleep(t)
+	c, _ = fakeServer(t, rateLimited(1, 429, "", `slow down`))
+	if _, err := c.Post("tok", qStub, nil); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, *waits, []time.Duration{RateWait})
+}
+
+func TestARateLimitThatDoesNotLiftEndsTheFetch(t *testing.T) {
+	waits := noSleep(t)
+	c, s := fakeServer(t, rateLimited(100, 429, "", `rate limit`))
+	_, err := c.Post("tok", qStub, nil)
+	if m := apiErr(t, err); !strings.HasPrefix(m, "fetch failed: HTTP 429") {
+		t.Fatal(m)
+	}
+	eq(t, len(*waits), RateRetries)
+	eq(t, s.n(), RateRetries+1)
+	// Any other error is not waited for.
+	waits = noSleep(t)
+	c, _ = fakeServer(t, reply(200, `{"errors":[{"message":"boom"}],"data":null}`))
+	c.Post("tok", qStub, nil)
+	eq(t, len(*waits), 0)
+}
+
+// The documented refusal of a query that alone costs more than one query may (HTTP 400, the message and the stack
+// trace in two error objects).
+const costRefusal = `{"errors":[{"message":"GraphQL query cost of 12000 points exceeds maximum cost limit of 10000 points."},` +
+	`{"extensions":{"code":"INTERNAL_SERVICE_ERROR","stacktrace":["GraphQLError: GraphQL query cost ..."]}}]}`
+
+const qPaged = "query Q($tok: String) { deviceSearch(params: {pageSize: 100, nextToken: $tok}) { edges { node { id } } } }"
+
+func TestAQueryThatCostsTooMuchIsAskedForInSmallerPages(t *testing.T) {
+	waits := noSleep(t)
+	c, s := fakeServer(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+		if strings.Contains(body, "pageSize: 100") {
+			w.WriteHeader(400)
+			io.WriteString(w, costRefusal)
+			return
+		}
+		io.WriteString(w, `{"data":{"x":1}}`)
+	})
+	var said []string
+	c.OnWait = func(d time.Duration, why string) { said = append(said, fmt.Sprint(d, " ", why)) }
+	for i := 0; i < 2; i++ {
+		if _, err := c.Post("tok", qPaged, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eq(t, s.n(), 3) // refused once; the second call asks for 50 straight away
+	if !strings.Contains(s.body[1], "pageSize: 50") || !strings.Contains(s.body[2], "pageSize: 50") {
+		t.Fatal(s.body)
+	}
+	eq(t, len(*waits), 0)
+	eq(t, said, []string{"0s HTTP 400: GraphQL query cost of 12000 points exceeds maximum cost limit of 10000 points.; asking for smaller pages"})
+}
+
+func TestAQueryWithNoPageSizeThatCostsTooMuchFailsAtOnce(t *testing.T) {
+	waits := noSleep(t)
+	c, s := fakeServer(t, reply(400, costRefusal))
+	_, err := c.Post("tok", qStub, nil)
+	if err == nil || !strings.Contains(err.Error(), "exceeds maximum cost limit") || !strings.Contains(err.Error(), "no page size") ||
+		strings.Contains(err.Error(), "stacktrace") {
+		t.Fatal(err)
+	}
+	eq(t, s.n(), 1)
+	eq(t, len(*waits), 0)
+}
+
+// Every response says what the query cost and what is left of the balance: a query the rest cannot pay waits for
+// the reset instead of being refused.
+func TestAQueryTheBalanceCannotPayWaitsForTheReset(t *testing.T) {
+	waits := noSleep(t)
+	c, s := fakeServer(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+		w.Header().Set("graphql-ratelimit-querycost", "6505")
+		w.Header().Set("ratelimit-remaining", "5000")
+		w.Header().Set("ratelimit-reset", "12")
+		io.WriteString(w, `{"data":{"x":1}}`)
+	})
+	c.Post("tok", qStub, nil) // first sent: nothing known yet
+	eq(t, len(*waits), 0)
+	c.Post("tok", qPaged, nil) // another query, cost unknown: not held
+	eq(t, len(*waits), 0)
+	c.Post("tok", qStub, nil) // costs 6505, 5000 left: wait the 12 s (and a second)
+	eq(t, *waits, []time.Duration{13 * time.Second})
+	eq(t, s.n(), 3)
+}
+
+func TestARefusalWaitsAsLongAsTheResetHeaderSays(t *testing.T) {
+	waits := noSleep(t)
+	calls := 0
+	c, _ := fakeServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+		if calls++; calls == 1 {
+			w.Header().Set("ratelimit-reset", "20")
+			w.WriteHeader(400)
+			io.WriteString(w, `{"errors":[{"message":"Query cost budget used up: rate limited"}]}`)
+			return
+		}
+		io.WriteString(w, `{"data":{"x":1}}`)
+	})
+	if _, err := c.Post("tok", qStub, nil); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, *waits, []time.Duration{21 * time.Second})
 }

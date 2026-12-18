@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -288,4 +289,51 @@ func TestASavedCopyKeepsTheTicksFromNowOn(t *testing.T) {
 	lastTicks.Set("Tag:tag-fin", true)
 	eq(t, savedSelected(t, b), []string{"Device:dev-1", "Tag:tag-fin"})
 	eq(t, savedSelected(t, a), []string{"Device:dev-1"})
+}
+
+// --insecure says what it gives up before the credentials are asked for.
+func TestInsecureWarnsBeforeAskingForCredentials(t *testing.T) {
+	recordServe(t)
+	old := stdin
+	stdin = strings.NewReader("yes\n")
+	t.Cleanup(func() { stdin = old })
+	_, out, _ := runMain("--insecure")
+	w := strings.Index(out, "TLS certificates are not checked")
+	if w < 0 || w > strings.Index(out, "Tenant ID") {
+		t.Fatalf("%q", out)
+	}
+	stdin = strings.NewReader("yes\n")
+	if _, out, _ = runMain("--insecure", fixturePath); strings.Contains(out, "not checked") { // a snapshot sends nothing
+		t.Fatalf("%q", out)
+	}
+	_, help, _ := runMain("--help")
+	if !strings.Contains(help, "-insecure") {
+		t.Fatal(help)
+	}
+}
+
+func TestInsecureReachesTheClient(t *testing.T) {
+	recordServe(t)
+	oldIn, oldClient := stdin, newClient
+	t.Cleanup(func() { stdin, newClient = oldIn, oldClient })
+	for _, insecure := range []bool{false, true} {
+		srv := httptest.NewServer(lens(nil)) // a fresh one: each serves its pages once
+		t.Cleanup(srv.Close)
+		stdin = strings.NewReader("yes\nt\nclient-id\nclient-secret\n")
+		var got Config
+		newClient = func(cfg Config) *Client {
+			got = cfg
+			c := NewClient(cfg)
+			c.TokenURL, c.APIURL = srv.URL+"/oauth/token", srv.URL+"/graphql"
+			return c
+		}
+		args := []string{"--migration", t.TempDir() + "/m.json"}
+		if insecure {
+			args = append(args, "--insecure")
+		}
+		if code, _, e := runMain(args...); code != 0 {
+			t.Fatal(e)
+		}
+		eq(t, got.Insecure, insecure)
+	}
 }

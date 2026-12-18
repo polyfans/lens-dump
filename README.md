@@ -55,6 +55,7 @@ The binary is not code-signed, so Windows SmartScreen may warn the first time: *
 | `--snapshot FILE` | load a saved snapshot instead of fetching. The page's top line names the tenant the snapshot came from |
 | `--save-snapshot FILE` | write the raw fetched records as JSON, readable by you only (also works together with `--snapshot`, to copy one). The ticks are kept in it from then on |
 | `--allow-count-mismatch` | see *First run*: continue past a device-count disagreement, marking Devices incomplete |
+| `--insecure` | do not check TLS certificates, for a network that inspects TLS; see *Proxy* |
 | `--no-browser` | do not open a browser, only print the URL (for a remote shell, or if opening fails) |
 | `--migration FILE` | where the migration ticks are kept; see *Marking records for a migration* |
 | `--version` | print the version (the release tag) and exit |
@@ -133,6 +134,24 @@ section, the same format older snapshots have.
 ## Proxy
 
 The tool uses the proxy from `HTTPS_PROXY` / `HTTP_PROXY` (and `NO_PROXY`) if set. If not, on Windows it uses the proxy from the Windows internet settings (`ProxyEnable`, `ProxyServer`, `ProxyOverride`). Automatic configuration scripts (PAC files, "Use setup script") are **not** supported: on such a network, set `HTTPS_PROXY=http://proxy:port` before starting it. If the first connection fails, the error says which proxy it went through, or "(no proxy found)".
+
+**Networks that inspect TLS** present their own certificate instead of Lens's. If that certificate is not trusted on
+your machine, the first connection fails with `certificate signed by unknown authority` (or a similar certificate error)
+and the hint `see --insecure`. `--insecure` turns the certificate check off for the token exchange and every query, and
+says so in the console before it asks for the credentials. **Whoever does the inspection can then read the client
+secret and every record**, and so could anyone else on the way: use it only on a network whose inspection you trust,
+and only for as long as you have to. The better fix is to have the inspection's root certificate installed on your
+machine (IT usually does this on managed Windows PCs); the tool then works without `--insecure`.
+
+**Query cost limit.** The API prices every query by its size and depth
+([query cost model](https://api.lens.poly.com/docs/graphql/getting-started#query-cost-model)): one query may cost at
+most 10,000 points, and all of them together 100,000 points per 60 seconds. Each response says what the query cost and
+what is left. lens-dump uses that: before a query that the rest of the minute's balance cannot pay, it waits for the
+reset. If a query is refused anyway for the balance (HTTP 429, or an error that speaks of a rate limit, query cost or
+throttling), it waits for the reset and sends it again, at most 5 times. If one query alone costs more than 10,000
+points (`GraphQL query cost of … exceeds maximum cost limit of 10000 points`), waiting does not help: lens-dump halves
+that query's page size and asks again, until it fits. The console says each time (`API rate limit reached (…); waiting
+13s, then asking again`). A large tenant takes a few minutes longer, but no longer fails for this.
 
 ## First run
 

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 // version is set by build.sh from the git tag (-ldflags "-X main.version=v1.2.3").
@@ -46,6 +47,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"write the snapshot to this file (created readable by you only); it holds the tenant's whole inventory, and the ticks from then on")
 	allowMismatch := fs.Bool("allow-count-mismatch", false,
 		"carry on when tenant.deviceCount differs from deviceSearch's totalCount (or the latter is null), marking devices incomplete with '?' instead of aborting")
+	insecure := fs.Bool("insecure", false,
+		"do not check TLS certificates: only for a network that inspects TLS, which can then read the client secret and all data")
 	noBrowser := fs.Bool("no-browser", false, "do not open a browser: print the URL only")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	migration := fs.String("migration", "",
@@ -86,10 +89,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// One asker for both questions: piped input is buffered, so a second one would miss lines.
 	a, restore := openAsker(stdin, stdout, *snapshot == "")
 	err = askConsent(a)
-	var cfg Config
+	cfg := Config{Insecure: *insecure}
+	if err == nil && *snapshot == "" && *insecure {
+		a.say("WARNING: --insecure: TLS certificates are not checked. Whoever sits on the network path can read\n" +
+			"the client secret and every record. Use it only on a network whose TLS inspection you trust.\n")
+	}
 	if err == nil && *snapshot == "" {
 		// Typed each time, kept in memory only: nothing on disk holds the credentials.
 		cfg, err = askCredentials(a)
+		cfg.Insecure = *insecure
 	}
 	restore()
 	if err != nil {
@@ -112,7 +120,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stdout, "%s %d/%s\n", stage, done, t)
 		}
-		if snap, err = newClient(cfg).FetchAll(progress, *allowMismatch); err != nil {
+		c := newClient(cfg)
+		c.OnWait = func(wait time.Duration, why string) {
+			if wait == 0 {
+				fmt.Fprintf(stdout, "API query cost limit: %s\n", why)
+				return
+			}
+			fmt.Fprintf(stdout, "API rate limit reached (%s); waiting %v, then asking again\n", why, wait)
+		}
+		if snap, err = c.FetchAll(progress, *allowMismatch); err != nil {
 			return fail(err)
 		}
 	}
