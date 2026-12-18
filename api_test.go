@@ -460,3 +460,75 @@ func TestARefusalWaitsAsLongAsTheResetHeaderSays(t *testing.T) {
 	}
 	eq(t, *waits, []time.Duration{21 * time.Second})
 }
+
+// A field the API client may not read fails alone: the error says where, so the stage and field can be found.
+func TestAGraphQLErrorSaysWhereItHappened(t *testing.T) {
+	c, _ := fakeServer(t, reply(200, `{"errors":[{"message":"Authorization failed","path":["getPolicies",3,"configurationAttributes"]}],"data":{"getPolicies":null}}`))
+	_, err := c.Post("tok", qStub, nil)
+	eq(t, apiErr(t, err), "fetch failed: Authorization failed (at getPolicies.3.configurationAttributes)")
+}
+
+// authFlaky refuses the n requests after the first with "Authorization failed", then answers; tokens it hands out
+// are numbered, and it records the bearer each GraphQL request came with.
+func authFlaky(n int) (func(http.ResponseWriter, *http.Request, string), *[]string) {
+	var bearers []string
+	calls, tokens := 0, 0
+	return func(w http.ResponseWriter, r *http.Request, body string) {
+		if r.URL.Path == "/oauth/token" {
+			tokens++
+			fmt.Fprintf(w, `{"access_token":"tok%d"}`, tokens)
+			return
+		}
+		if strings.Contains(body, "calculateQueryCost") { // the cost check after a refusal: not counted
+			io.WriteString(w, `{"data":{"calculateQueryCost":null}}`)
+			return
+		}
+		bearers = append(bearers, r.Header.Get("Authorization"))
+		if calls++; calls > 1 && calls <= n+1 {
+			io.WriteString(w, `{"errors":[{"message":"Authorization failed"}],"data":null}`)
+			return
+		}
+		io.WriteString(w, `{"data":{"x":1}}`)
+	}, &bearers
+}
+
+// "Authorization failed" after queries that worked is not the cost balance (that is HTTP 429): a new token is
+// tried once, without waiting, and kept.
+func TestAnAuthorizationFailureMidFetchTriesANewTokenOnce(t *testing.T) {
+	waits := noSleep(t)
+	h, bearers := authFlaky(1)
+	c, _ := fakeServer(t, h)
+	for i := 0; i < 3; i++ {
+		if _, err := c.Post("tok0", qStub, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eq(t, len(*waits), 0)
+	eq(t, *bearers, []string{"Bearer tok0", "Bearer tok0", "Bearer tok1", "Bearer tok1"})
+}
+
+func TestAnAuthorizationFailureThatStaysEndsTheFetch(t *testing.T) {
+	waits := noSleep(t)
+	h, _ := authFlaky(100)
+	c, s := fakeServer(t, h)
+	c.Post("tok0", qStub, nil)
+	_, err := c.Post("tok0", qStub, nil)
+	eq(t, apiErr(t, err), "fetch failed: Authorization failed")
+	c.Post("tok0", qStub, nil) // and no second new token
+	eq(t, len(*waits), 0)
+	eq(t, s.n(), 1+2+1+1+1) // the first; refused, and again with the new token; the cost check, the token; the third
+}
+
+// The very first query refused: a missing permission, nothing to wait for.
+func TestAnAuthorizationFailureAtTheStartFailsAtOnce(t *testing.T) {
+	waits := noSleep(t)
+	c, s := fakeServer(t, reply(200, `{"errors":[{"message":"Authorization failed"}],"data":null}`))
+	if _, err := c.Post("tok0", qStub, nil); err == nil {
+		t.Fatal("no error")
+	}
+	eq(t, len(*waits), 0)
+	eq(t, s.n(), 1)
+}
+
+// No test may really wait for the rate limit: one that would, without noSleep, fails at once instead of hanging.
+func init() { sleep = func(d time.Duration) { panic(fmt.Sprintf("a test slept %v: use noSleep", d)) } }

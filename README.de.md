@@ -40,7 +40,13 @@ Token- und GraphQL-Adresse sind fest eingebaut. Die Region liest das Programm au
 
 ## Starten
 
-`lens-dump-windows-amd64.exe` doppelklicken (oder das Programm im Terminal starten). Ein Konsolenfenster zeigt den Haftungsausschluss und fragt, ob du einverstanden bist, fragt dann nach den Zugangsdaten und zeigt den Ladefortschritt, danach öffnet sich die Seite im Browser. Zum Beenden das Konsolenfenster schließen (oder Strg+C drücken). Schlägt etwas fehl, zeigt die Konsole den Grund und wartet vor dem Schließen auf Enter.
+`lens-dump-windows-amd64.exe` doppelklicken (oder das Programm im Terminal starten). Ein Konsolenfenster zeigt den Haftungsausschluss und fragt, ob du einverstanden bist, fragt dann nach den Zugangsdaten und zeigt den Ladefortschritt, danach öffnet sich die Seite im Browser. Zum Beenden das Konsolenfenster schließen (oder Strg+C drücken). Schlägt etwas fehl, zeigt die Konsole den Grund und wartet vor dem Schließen auf Enter. Scheitert ein Live-Abruf,
+oder musste er ein Gerät auslassen (siehe *Proxy*, *Geräte, die die API verweigert*), schreibt das Programm zusätzlich
+`lens-dump-error.log` neben sich: eine Zeile pro API-Anfrage mit Uhrzeit, Schritt und Seitengröße, HTTP-Status, Dauer,
+den Kosten-Headern der API (oder `missing`) und den Fehlermeldungen, Codes und Feldpfaden der API. Nach einem
+`Authorization failed` fragt es die API außerdem, was vom Kostenguthaben übrig ist (`calculateQueryCost`), und schreibt
+die Antwort mit ins Log. Das Log enthält keine Zugangsdaten, Tokens oder Tenant-ID und von den Datensätzen nur die IDs
+der Geräte, die die API verweigert hat; du kannst es also an jemanden schicken, der bei der Ursachensuche hilft.
 
 **Haftungsausschluss:** Jeder Start zeigt den Haftungsausschluss von oben auf Deutsch und Englisch und geht erst nach `yes` (oder `y`, `ja`, `j`) weiter, auch beim Öffnen einer Snapshot-Datei. Bei `no` (oder `n`, `nein`) oder ganz ohne Eingabe endet das Programm, bevor es etwas öffnet, lädt oder bereitstellt. Die Antwort wird nicht gespeichert. `--help` und `--version` fragen nicht.
 
@@ -161,8 +167,20 @@ nicht bezahlen kann, wartet es auf das Zurücksetzen. Wird eine Abfrage trotzdem
 oder ein Fehler, der von Rate-Limit, Query-Kosten oder Drosselung spricht), wartet es auf das Zurücksetzen und sendet
 sie erneut, höchstens 5-mal. Kostet eine einzelne Abfrage mehr als 10.000 Punkte (`GraphQL query cost of … exceeds
 maximum cost limit of 10000 points`), hilft Warten nicht: lens-dump halbiert die Seitengröße dieser Abfrage und fragt
-erneut, bis sie passt. Die Konsole sagt es jedes Mal an (`API rate limit reached (…); waiting 13s, then asking again`).
+erneut, bis sie passt; die Geräte beginnen dann von vorn, weil ein Seiten-Token nur mit der Seitengröße funktioniert,
+mit der es geliefert wurde. Live geprüft am 2026-12-18: Eine Seite mit 100 Geräten kostet 2.301 Punkte (43 Seiten pro
+Minute), und ein aufgebrauchtes Guthaben beantwortet die API mit HTTP 429, `Query cost allowance has been exceeded …`.
+Die Konsole sagt es jedes Mal an (`API rate limit reached (…); waiting 13s, then asking again`).
 Ein großer Tenant braucht so ein paar Minuten länger, scheitert daran aber nicht mehr.
+
+**Geräte, die die API verweigert.** `Authorization failed` ist nicht das Kostenlimit: So antwortet die API bei einem
+Datensatz, den der API-Client nicht lesen darf (live geprüft am 2026-12-18: `device(id:)` antwortet so bei einem
+unbekannten Gerät). Ein einziges solches Gerät lässt die ganze Seite mit 100 Geräten scheitern. lens-dump versucht es
+dann einmal mit einem neuen Zugriffstoken und liest, wenn die Seite weiter verweigert wird, deren Geräte einzeln. Ein
+Gerät, das verweigert bleibt, wird Teil für Teil versucht (Standort, Raum, Tags, Container, Modell, Gerätegruppen):
+Was verweigert wird, bleibt weg, oder das ganze Gerät, wenn schon seine ID verweigert wird. Konsole und
+`lens-dump-error.log` nennen jedes solche Gerät mit seiner ID und sagen, was verweigert wurde, und Geräte werden als
+unvollständig markiert (`?`).
 
 ## Erster Lauf
 

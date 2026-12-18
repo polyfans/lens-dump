@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -80,6 +82,84 @@ type Client struct {
 	lastCost    float64
 	// smaller is the query document to send instead of one that cost more than one query may.
 	smaller map[string]string
+	// answered counts the queries that worked; token, once set, replaces the one Post was given (renewed).
+	answered int
+	token    string
+	renewed  bool
+	// sizeGen counts page-size halvings: a paging loop that sees it change starts over (see devicePages).
+	sizeGen int
+	// Refused names the devices left out or cut short because the API refused them; Devices are then incomplete.
+	Refused []string
+	// Log is one line per request and what came of it, written to a file when a fetch fails: safe to send, as
+	// every line is redacted (credentials, tokens, tenant id) and holds no record. step names the request.
+	Log    []string
+	step   string
+	tokens []string
+}
+
+// logf adds a line to Log, timestamped and redacted.
+func (c *Client) logf(format string, a ...any) {
+	secrets := []string{c.Cfg.ClientSecret, url.QueryEscape(c.Cfg.ClientSecret), c.Cfg.ClientID, url.QueryEscape(c.Cfg.ClientID)}
+	for _, t := range c.tokens {
+		if len(t) >= 8 { // a real token is long; a test's "tok" would blank out every "token"
+			secrets = append(secrets, t)
+		}
+	}
+	if len(c.Cfg.TenantID) >= 4 {
+		secrets = append(secrets, c.Cfg.TenantID)
+	}
+	c.Log = append(c.Log, time.Now().UTC().Format("15:04:05.000")+" "+Redact(fmt.Sprintf(format, a...), secrets, 2000))
+}
+
+// rateHeaders are the documented cost headers and Retry-After, logged as "missing" when absent; any other header
+// about limits, and Via/Server (a proxy or gateway that answered), are logged when present.
+var (
+	rateHeaders  = []string{"ratelimit-limit", "ratelimit-remaining", "ratelimit-reset", "graphql-ratelimit-querycost", "retry-after"}
+	otherHeaders = regexp.MustCompile(`(?i)ratelimit|cost|quota|throttl|^via$|^server$`)
+)
+
+func headerLog(h http.Header) string {
+	var out []string
+	for _, k := range rateHeaders {
+		v := h.Get(k)
+		if v == "" {
+			v = "missing"
+		}
+		out = append(out, k+"="+v)
+	}
+	var more []string
+	for k, v := range h {
+		if lk := strings.ToLower(k); otherHeaders.MatchString(lk) && !slices.Contains(rateHeaders, lk) {
+			more = append(more, lk+"="+strings.Join(v, ","))
+		}
+	}
+	sort.Strings(more)
+	return strings.Join(append(out, more...), " ")
+}
+
+// errorLog is a GraphQL errors value with what helps to tell its cause: message, code and path, no stack trace.
+func errorLog(errs any) string {
+	l, ok := errs.([]any)
+	if !ok {
+		return pyStr(errs)
+	}
+	var out []string
+	for _, e := range l {
+		eo, _ := e.(Obj)
+		var keep Obj
+		for _, k := range []string{"message", "path"} {
+			if v, ok := eo.Get(k); ok {
+				keep = append(keep, Field{k, v})
+			}
+		}
+		ext, _ := eo.Get("extensions")
+		xo, _ := ext.(Obj)
+		if code, ok := xo.Get("code"); ok {
+			keep = append(keep, Field{"code", code})
+		}
+		out = append(out, compactJSON(keep))
+	}
+	return strings.Join(out, " ")
 }
 
 // The query cost model (api.lens.poly.com/docs/graphql/getting-started#query-cost-model): one query may cost at
@@ -99,6 +179,9 @@ var (
 	// A spent balance: its wording is not documented, so any error speaking of these counts.
 	rateWords = regexp.MustCompile(`(?i)rate.?limit|query.?cost|cost.?limit|throttl|too many requests`)
 	pageSize  = regexp.MustCompile(`\b(first|limit|pageSize): (\d+)`)
+	// A refusal of the caller: a missing permission, a token that ran out, or a record the client may not read
+	// (device(id:) answers HTTP 403 "Authorization failed" for one, seen live 2026-12-18).
+	authFail = regexp.MustCompile(`(?i)authori[sz]ation failed|unauthori[sz]ed|forbidden|HTTP 40[13]\b`)
 )
 
 var sleep = time.Sleep // replaced by tests
@@ -138,8 +221,17 @@ func (c *Client) call(stage, u string, body []byte, header http.Header, secrets 
 		return nil, 0, c.fail(stage, err.Error(), secrets...)
 	}
 	req.Header = header
+	what := c.step
+	if stage == tokenStage {
+		what = "token"
+	}
+	if m := pageSize.FindString(string(body)); m != "" {
+		what += " (" + m + ")"
+	}
+	start := time.Now()
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
+		c.logf("%s: no answer after %v: %v", what, time.Since(start).Round(time.Millisecond), err)
 		e := c.fail(stage, err.Error(), secrets...)
 		var unknown x509.UnknownAuthorityError
 		var invalid x509.CertificateInvalidError
@@ -154,8 +246,17 @@ func (c *Client) call(stage, u string, body []byte, header http.Header, secrets 
 	}
 	defer resp.Body.Close()
 	c.budget(resp.Header)
+	entry := fmt.Sprintf("%s: HTTP %d after %v; %s", what, resp.StatusCode, time.Since(start).Round(time.Millisecond), headerLog(resp.Header))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 100_000)) // bounded: Redact caps the text, not the read
+		if v, err := Decode(b); err == nil {
+			if o, ok := v.(Obj); ok {
+				if errs, _ := o.Get("errors"); truthy(errs) {
+					entry += "; errors: " + errorLog(errs)
+				}
+			}
+		}
+		c.logf("%s; %d bytes", entry, len(b))
 		if resp.StatusCode == http.StatusTooManyRequests {
 			wait = c.resetWait()
 			if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 && s <= 600 {
@@ -173,6 +274,7 @@ func (c *Client) call(stage, u string, body []byte, header http.Header, secrets 
 		return nil, wait, c.fail(stage, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, text), secrets...)
 	}
 	b, err := io.ReadAll(resp.Body)
+	c.logf("%s; %d bytes", entry, len(b))
 	if err != nil {
 		return nil, 0, c.fail(stage, err.Error(), secrets...)
 	}
@@ -183,6 +285,12 @@ func (c *Client) call(stage, u string, body []byte, header http.Header, secrets 
 }
 
 const tokenStage = "token exchange failed"
+
+// usesProxy: whether requests to the API go through a proxy (its address is not logged).
+func (c *Client) usesProxy() bool {
+	req, err := http.NewRequest("POST", c.APIURL, nil)
+	return err == nil && c.proxyNote(req) != "(no proxy found)"
+}
 
 func (c *Client) proxyNote(req *http.Request) string {
 	if t, ok := c.HTTP.Transport.(*http.Transport); ok && t.Proxy != nil {
@@ -202,7 +310,10 @@ func (c *Client) FetchToken() (string, error) {
 	}
 	o, _ := out.(Obj)
 	tok, _ := o.Get("access_token")
+	exp, _ := o.Get("expires_in")
+	c.logf("token: expires_in=%s", pyStr(exp))
 	if s, _ := tok.(string); s != "" {
+		c.tokens = append(c.tokens, s)
 		return s, nil
 	}
 	return "", c.fail(stage, "response had no access_token")
@@ -221,7 +332,13 @@ func (c *Client) Post(token, doc string, vars map[string]any) (Obj, error) {
 	if d, ok := c.smaller[orig]; ok {
 		doc = d
 	}
+	if !slices.Contains(c.tokens, token) {
+		c.tokens = append(c.tokens, token)
+	}
 	for try := 0; ; {
+		if c.token != "" {
+			token = c.token
+		}
 		c.pace(doc)
 		body, err := json.Marshal(map[string]any{"query": doc, "variables": vars})
 		if err != nil {
@@ -229,16 +346,31 @@ func (c *Client) Post(token, doc string, vars map[string]any) (Obj, error) {
 		}
 		out, wait, err := c.post(token, body)
 		if err == nil {
+			c.answered++
 			return out, nil
 		}
 		why := strings.TrimPrefix(err.Error(), fetchStage+": ")
+		if authFail.MatchString(why) && c.answered > 0 && !c.renewed {
+			// Refused after queries that worked: not the cost balance (that is HTTP 429, "Query cost allowance has
+			// been exceeded", seen live 2026-12-18). Log what the API says is left anyway, and rule out the token.
+			c.renewed = true
+			c.costCheck(token)
+			c.say(0, why+"; trying a new access token")
+			tok, terr := c.FetchToken()
+			if terr != nil {
+				return nil, terr
+			}
+			c.token = tok
+			continue
+		}
 		if m := costCap.FindStringSubmatch(why); m != nil && atof(m[1]) > atof(m[2]) {
 			// This query alone costs too much: ask for half as many rows per page, and remember that.
 			d, ok := halvePages(doc)
 			if !ok {
-				return nil, fmt.Errorf("%w (and it has no page size to make smaller)", err)
+				return nil, &ApiError{err.Error() + " (and it has no page size to make smaller)"}
 			}
 			doc, c.smaller[orig] = d, d
+			c.sizeGen++
 			c.say(0, why+"; asking for smaller pages")
 			continue
 		}
@@ -255,6 +387,7 @@ func (c *Client) Post(token, doc string, vars map[string]any) (Obj, error) {
 }
 
 func (c *Client) say(wait time.Duration, why string) {
+	c.logf("waiting %v: %s", wait, why)
 	if c.OnWait != nil {
 		c.OnWait(wait, why)
 	}
@@ -330,7 +463,18 @@ func errorMessages(errs any) string {
 				if !ok {
 					continue // the documented cost refusal puts its stack trace in an error of its own
 				}
-				e = m
+				msg := pyStr(m)
+				if path, _ := eo.Get("path"); truthy(path) {
+					var at []string
+					if pl, ok := path.([]any); ok {
+						for _, x := range pl {
+							at = append(at, pyStr(x))
+						}
+					}
+					msg += " (at " + strings.Join(at, ".") + ")"
+				}
+				msgs = append(msgs, msg)
+				continue
 			}
 			msgs = append(msgs, pyStr(e))
 		}
@@ -338,6 +482,23 @@ func errorMessages(errs any) string {
 		msgs = []string{pyStr(errs)}
 	}
 	return strings.Join(msgs, "; ")
+}
+
+// QCost asks the API what is left of the cost balance (documented root field).
+const QCost = `query Q { calculateQueryCost { queryCost costUsed costRemaining secondsToReset } }`
+
+// costCheck logs what the API says is left of the cost balance.
+func (c *Client) costCheck(token string) {
+	step := c.step
+	c.step = "cost check"
+	defer func() { c.step = step }()
+	body, _ := json.Marshal(map[string]any{"query": QCost, "variables": map[string]any{}})
+	out, _, err := c.post(token, body)
+	if err != nil {
+		return
+	}
+	v, _ := out.Get("calculateQueryCost")
+	c.logf("cost check: %s", compactJSON(v))
 }
 
 // post sends one query; wait > 0 when the API refused it with HTTP 429. What it cost is kept for pace.
@@ -358,6 +519,7 @@ func (c *Client) post(token string, body []byte) (Obj, time.Duration, error) {
 		return nil, 0, c.fail(stage, "response was not a JSON object", token)
 	}
 	if errs, _ := o.Get("errors"); truthy(errs) {
+		c.logf("%s: errors: %s", c.step, errorLog(errs))
 		return nil, 0, c.fail(stage, errorMessages(errs), token)
 	}
 	data, _ := o.Get("data")

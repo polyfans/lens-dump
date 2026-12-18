@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Users are personal data and never asked for: not the list, not a device's user, not who uploaded a file
@@ -26,7 +28,6 @@ const (
   lensTagsPaginated(params: {limit: 100, cursor: $cursor}) {
     total pageInfo { hasNextPage endCursor }
     edges { node { id name deviceCount siteCount roomCount } } } } }`
-	QDevices      = `query Q($tok: String, $region: String!) { deviceSearch(params: {pageSize: 100, nextToken: $tok}, region: $region) { error pageInfo { hasNextPage nextToken totalCount } edges { node { id name hardwareFamily hardwareModel model { hardwareFamily { policyFamilyId } } site { id } room { id } lensTags { id } containers { id } groupMembership } } } }`
 	QPolicies     = `query Q($tid: String!, $scope: PolicyDeploymentScope!) { getPolicies(tenantId: $tid, policyScope: $scope) { policyId name deviceId siteId groupId deviceModel policyFamilyId policyType policyDeploymentScope configurationAttributes { name currentValue paramArray { currentValue } param2DArray { currentValue } } } }`
 	QDeviceGroups = `query Q($tid: String!, $cursor: Cursor) {
   groups(tenantId: $tid, params: {limit: 100, cursor: $cursor}) {
@@ -37,6 +38,24 @@ const (
 	QResourceFiles = `query Q($tid: String, $after: Int) { getAllResourceFiles(tenantId: $tid, first: 100, after: $after) {
   total pageInfo { hasNextPage } edges { node { fileName fileSize uploadedTime } } } }`
 )
+
+// deviceUnits is what is read of a device besides its id, in parts that can be asked for alone: when the API
+// refuses a device, the parts are tried one by one and the refused ones left out.
+var deviceUnits = []string{"name hardwareFamily hardwareModel", "model { hardwareFamily { policyFamilyId } }", "site { id }",
+	"room { id }", "lensTags { id }", "containers { id }", "groupMembership"}
+
+func deviceFields(units []string) string { return strings.Join(append([]string{"id"}, units...), " ") }
+
+// QDevices pages the devices; QDevice reads one by id, the same fields (identical rows, checked live 2026-12-18).
+var QDevices = devicesQuery(deviceFields(deviceUnits))
+
+func devicesQuery(fields string) string {
+	return `query Q($tok: String, $region: String!) { deviceSearch(params: {pageSize: 100, nextToken: $tok}, region: $region) { error pageInfo { hasNextPage nextToken totalCount } edges { node { ` + fields + ` } } } }`
+}
+
+func deviceQuery(units []string) string {
+	return `query Q($id: String!) { device(id: $id) { ` + deviceFields(units) + ` } }`
+}
 
 // PolicyScopes: getPolicies answers one scope per call. The whole PolicyDeploymentScope enum as introspected
 // on 2026-12-03; a value added server-side would go unfetched.
@@ -147,6 +166,15 @@ func next(info Obj, key string, seen map[string]bool, what string) (any, bool, e
 	return nxt, false, nil
 }
 
+// inStage names the stage a request failed in ("fetch failed: policies (GLOBAL): Authorization failed"): an API
+// client can lack the permission for one stage only, and the bare server message does not say which.
+func inStage(stage string, err error) error {
+	if rest, ok := strings.CutPrefix(err.Error(), "fetch failed: "); ok {
+		return &ApiError{"fetch failed: " + stage + ": " + rest}
+	}
+	return err
+}
+
 // cursorPages pages the connection at path by cursor, starting at first; extra adds variables beyond tid and
 // cursor.
 func (c *Client) cursorPages(token string, p Progress, stage, doc string, path []string, first any, extra map[string]any) ([]any, error) {
@@ -160,9 +188,14 @@ func (c *Client) cursorPages(token string, p Progress, stage, doc string, path [
 		for k, v := range extra {
 			vars[k] = v
 		}
+		gen := c.sizeGen
 		data, err := c.Post(token, doc, vars)
 		if err != nil {
-			return nil, err
+			return nil, inStage(stage, err)
+		}
+		if c.sizeGen != gen && len(out) > 0 { // the page size changed mid-way: a cursor may not survive that
+			out, cursor, seen = []any{}, first, map[string]bool{k: true}
+			continue
 		}
 		conn, err := digObj(data, path...)
 		if err != nil {
@@ -194,9 +227,24 @@ func (c *Client) devicePages(token string, p Progress, region string) ([]any, an
 	seen := map[string]bool{"nil": true}
 	for {
 		p("devices", len(out), total)
-		data, err := c.Post(token, QDevices, map[string]any{"tok": tok, "region": region})
+		gen := c.sizeGen
+		vars := map[string]any{"tok": tok, "region": region}
+		data, err := c.Post(token, QDevices, vars)
+		if c.sizeGen != gen && tok != nil {
+			// The page size was halved mid-way. A token only works with the page size it came from: with another
+			// the API answers an empty last page and no error (seen live 2026-12-18). Start over.
+			out, tok, seen = []any{}, nil, map[string]bool{"nil": true}
+			continue
+		}
+		var byID []any
+		if err != nil && authFail.MatchString(err.Error()) {
+			// One device the client may not read refuses the whole page: read its devices one by one.
+			if data, byID, err = c.devicesOneByOne(token, vars, err); err != nil {
+				return nil, nil, inStage("devices", err)
+			}
+		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, inStage("devices", err)
 		}
 		conn, err := digObj(data, "deviceSearch")
 		if err != nil {
@@ -213,6 +261,9 @@ func (c *Client) devicePages(token string, p Progress, region string) ([]any, an
 		if err != nil {
 			return nil, nil, err
 		}
+		if byID != nil {
+			ns = byID
+		}
 		out = append(out, ns...)
 		info, err := digObj(conn, "pageInfo")
 		if err != nil {
@@ -228,6 +279,79 @@ func (c *Client) devicePages(token string, p Progress, region string) ([]any, an
 	}
 }
 
+// devicesOneByOne reads the devices of a refused page one by one. The page is asked for again with the same
+// token and page size but ids only (that works: the token is bound to the page size, not to the fields), then
+// each device by its id. A device the API refuses is tried part by part: what is refused is left out, logged and
+// named in Refused. It returns the ids-only page (for its pageInfo) and the rows; refused is the page's error.
+func (c *Client) devicesOneByOne(token string, vars map[string]any, refused error) (Obj, []any, error) {
+	doc := QDevices
+	if d, ok := c.smaller[doc]; ok {
+		doc = d
+	}
+	step := c.step
+	defer func() { c.step = step }()
+	c.step = step + ", ids only"
+	data, err := c.Post(token, strings.Replace(doc, deviceFields(deviceUnits), "id", 1), vars)
+	if err != nil {
+		return nil, nil, refused // not one device: the page itself is refused
+	}
+	conn, err := digObj(data, "deviceSearch")
+	if err != nil {
+		return nil, nil, err
+	}
+	idRows, err := nodes(conn, "devices")
+	if err != nil {
+		return nil, nil, err
+	}
+	c.say(0, fmt.Sprintf("%s; reading the %d devices of this page one by one", strings.TrimPrefix(refused.Error(), "fetch failed: "), len(idRows)))
+	read := func(id any, units []string) (any, error) {
+		d, err := c.Post(token, deviceQuery(units), map[string]any{"id": id})
+		if err != nil {
+			return nil, err
+		}
+		return dig(d, "device")
+	}
+	rows := []any{}
+	for _, r := range idRows {
+		id, _ := r.(Obj).Get("id")
+		c.step = "device by id"
+		row, err := read(id, deviceUnits)
+		if err == nil {
+			rows = append(rows, row)
+			continue
+		}
+		if !authFail.MatchString(err.Error()) {
+			return nil, nil, err
+		}
+		if _, err := read(id, nil); err != nil {
+			c.refuse(fmt.Sprintf("device %s: not readable (%s); left out", pyStr(id), strings.TrimPrefix(err.Error(), "fetch failed: ")))
+			continue
+		}
+		var ok, bad []string
+		for _, u := range deviceUnits {
+			if _, err := read(id, []string{u}); err != nil {
+				bad = append(bad, u)
+			} else {
+				ok = append(ok, u)
+			}
+		}
+		row, err = read(id, ok)
+		if err != nil {
+			c.refuse(fmt.Sprintf("device %s: not readable as a whole (%s); left out", pyStr(id), strings.TrimPrefix(err.Error(), "fetch failed: ")))
+			continue
+		}
+		c.refuse(fmt.Sprintf("device %s: refused: %s; read without", pyStr(id), strings.Join(bad, ", ")))
+		rows = append(rows, row)
+	}
+	return data, rows, nil
+}
+
+// refuse notes a device the API refused: in the log, on the console and for the completeness of Devices.
+func (c *Client) refuse(what string) {
+	c.Refused = append(c.Refused, what)
+	c.say(0, what)
+}
+
 // policies makes one getPolicies call per scope, joined; a policyId seen under an earlier scope is kept once.
 func (c *Client) policies(token string, p Progress) ([]any, error) {
 	out, seen := []any{}, map[string]bool{}
@@ -235,7 +359,7 @@ func (c *Client) policies(token string, p Progress) ([]any, error) {
 		p("policies", i, len(PolicyScopes))
 		data, err := c.Post(token, QPolicies, map[string]any{"tid": c.Cfg.TenantID, "scope": scope})
 		if err != nil {
-			return nil, err
+			return nil, inStage("policies ("+scope+")", err)
 		}
 		rows, err := digList(data, "getPolicies")
 		if err != nil {
@@ -269,7 +393,7 @@ func (c *Client) resourceFiles(token string, p Progress) ([]any, bool, error) {
 		p("resource_files", len(out), total)
 		data, err := c.Post(token, QResourceFiles, map[string]any{"tid": c.Cfg.TenantID, "after": len(out)})
 		if err != nil {
-			return nil, false, err
+			return nil, false, inStage("resource_files", err)
 		}
 		conn, err := digObj(data, "getAllResourceFiles")
 		if err != nil {
@@ -354,6 +478,17 @@ func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error
 	if p == nil {
 		p = func(string, int, any) {}
 	}
+	c.logf("lens-dump %s on %s/%s, started %s UTC, insecure=%v, proxy=%v", version, runtime.GOOS, runtime.GOARCH,
+		time.Now().UTC().Format("2006-01-02"), c.Cfg.Insecure, c.usesProxy())
+	show := p
+	p = func(stage string, done int, total any) { // the progress line names the request in the log too
+		t := "?"
+		if total != nil {
+			t = pyStr(total)
+		}
+		c.step = fmt.Sprintf("%s %d/%s", stage, done, t)
+		show(stage, done, total)
+	}
 	token, err := c.FetchToken()
 	if err != nil {
 		return nil, err
@@ -362,7 +497,7 @@ func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error
 	p("tenant", 0, 1)
 	data, err := c.Post(token, QTenant, map[string]any{"tid": tid})
 	if err != nil {
-		return nil, err
+		return nil, inStage("tenant", err)
 	}
 	tenant, err := digObj(data, "tenant")
 	if err != nil {
@@ -399,7 +534,7 @@ func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error
 	}
 	p("user_groups", 0, 1)
 	if data, err = c.Post(token, QUserGroups, map[string]any{"tid": tid}); err != nil {
-		return nil, err
+		return nil, inStage("user_groups", err)
 	}
 	if t["user_groups"], err = digList(data, "userGroupsForTenant"); err != nil {
 		return nil, err
@@ -417,6 +552,9 @@ func (c *Client) FetchAll(p Progress, allowCountMismatch bool) (*Snapshot, error
 	complete["resource_files"] = filesComplete
 	// getPolicies and userGroupsForTenant offer no pagination, so completeness cannot be shown
 	complete["policies"], complete["user_groups"] = false, false
+	if len(c.Refused) > 0 {
+		complete["devices"] = false
+	}
 	dc, _ := tenant.Get("deviceCount")
 	if total == nil || !pyEqual(dc, total) { // no total reported proves nothing, even against a null deviceCount
 		if !allowCountMismatch {

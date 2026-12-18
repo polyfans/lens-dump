@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type m = map[string]any
@@ -31,6 +32,10 @@ type fakeLens struct {
 	mu         sync.Mutex
 	calls      []lensCall
 	queries    []string
+	denied     map[string]bool // fields (or policy scopes) answered with "Authorization failed"
+	// badDevices: device id -> the field the API refuses on it, "" for the whole device. As seen live
+	// (2026-12-18), device(id:) answers HTTP 403 "Authorization failed" for a device the client may not read.
+	badDevices map[string]string
 }
 
 var lensFields = []string{"getAllResourceFiles", "sites", "roomData", "lensTagsPaginated", "deviceSearch", "groups"}
@@ -59,9 +64,47 @@ func (f *fakeLens) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(m{"tenant": nil})
 		return
 	}
+	deny := func(what string) bool {
+		if f.denied[what] {
+			json.NewEncoder(w).Encode(m{"errors": []any{m{"message": "Authorization failed"}}, "data": nil})
+		}
+		return f.denied[what]
+	}
+	refuse := func() {
+		w.WriteHeader(403)
+		json.NewEncoder(w).Encode(m{"errors": []any{m{"message": "Authorization failed", "path": []any{"device"}}}, "data": nil})
+	}
+	if strings.Contains(q, "device(id:") {
+		record("device")
+		id := fmt.Sprint(v["id"])
+		if bad, ok := f.badDevices[id]; ok && (bad == "" || strings.Contains(q, bad)) {
+			refuse()
+			return
+		}
+		node := m{"id": id}
+		for _, k := range []string{"name", "site", "room", "lensTags", "containers"} {
+			if strings.Contains(q, k) {
+				node[k] = "by id"
+			}
+		}
+		answer(m{"device": node})
+		return
+	}
 	for _, field := range lensFields {
 		if strings.Contains(q, field+"(") {
 			record(field)
+			if deny(field) {
+				return
+			}
+			if field == "deviceSearch" && len(f.pages[field]) > 0 && strings.Contains(q, "containers") {
+				js, _ := json.Marshal(f.pages[field][0])
+				for id := range f.badDevices { // one unreadable device refuses the whole page, unless only ids are asked
+					if strings.Contains(string(js), `"`+id+`"`) {
+						refuse()
+						return
+					}
+				}
+			}
 			if len(f.pages[field]) == 0 {
 				http.Error(w, "no page queued for "+field, 500)
 				return
@@ -77,11 +120,17 @@ func (f *fakeLens) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case strings.Contains(q, "calculateQueryCost"):
+		record("calculateQueryCost")
+		answer(m{"calculateQueryCost": m{"queryCost": 3, "costUsed": 99990, "costRemaining": 10, "secondsToReset": 17}})
 	case strings.Contains(q, "userGroupsForTenant("):
 		record("userGroupsForTenant")
 		answer(m{"userGroupsForTenant": f.userGroups})
 	case strings.Contains(q, "getPolicies"):
 		record("getPolicies")
+		if deny(fmt.Sprint(v["scope"])) {
+			return
+		}
 		p, ok := f.policies[fmt.Sprint(v["scope"])]
 		if !ok {
 			p = []any{}
@@ -620,4 +669,151 @@ func TestPolicySettingsKeepOnlyTheFileNamesTheyUse(t *testing.T) {
 	}
 	g := mustGraph(t, s)
 	eq(t, dsts(g.Deps["Policy:p1"])["ResourceFile:a.png"], "device.background.image")
+}
+
+// An API client may lack a permission: the error says which stage (and policy scope) was refused.
+func TestARefusedStageIsNamed(t *testing.T) {
+	for denied, want := range map[string]string{
+		"GLOBAL":              "fetch failed: policies (GLOBAL): Authorization failed",
+		"groups":              "fetch failed: device_groups: Authorization failed",
+		"deviceSearch":        "fetch failed: devices: Authorization failed",
+		"getAllResourceFiles": "fetch failed: resource_files: Authorization failed",
+		"sites":               "fetch failed: sites: Authorization failed",
+	} {
+		f := lens(nil)
+		f.denied = map[string]bool{denied: true}
+		failRun(t, f, want)
+	}
+}
+
+// A failed fetch leaves a log of every request that is safe to send: what was asked, when, what came back and
+// what the API said about its cost, never a credential, token, tenant id or record.
+func TestTheRequestLogSaysWhatHappenedAndNothingSecret(t *testing.T) {
+	f := lens(nil)
+	f.denied = map[string]bool{"groups": true}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ratelimit-remaining", "12")
+		w.Header().Set("x-ratelimit-other", "5")
+		w.Header().Set("Via", "1.1 inspector")
+		f.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := testCfg
+	cfg.TenantID = "tenant-0123456789"
+	c := NewClient(cfg)
+	c.TokenURL, c.APIURL = srv.URL+"/oauth/token", srv.URL+"/graphql"
+	if _, err := c.FetchAll(nil, false); err == nil {
+		t.Fatal("no error")
+	}
+	log := strings.Join(c.Log, "\n")
+	for _, want := range []string{"lens-dump ", "insecure=false", "token: HTTP 200", "devices 0/? (pageSize: 100): HTTP 200", "policies 2/9",
+		"device_groups 0/? (limit: 100): HTTP 200", "Authorization failed", "ratelimit-remaining=12", "ratelimit-reset=missing",
+		"x-ratelimit-other=5", "via=1.1 inspector", "cost check: HTTP 200", `"costRemaining":10`, "pageSize: 100"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log lacks %q", want)
+		}
+	}
+	for _, bad := range []string{cfg.ClientSecret, cfg.ClientID, "Bearer", cfg.TenantID, "dev-1", "s1"} {
+		if strings.Contains(log, bad) {
+			t.Errorf("log holds %q", bad)
+		}
+	}
+}
+
+// One device the API client may not read refuses its whole page (seen live 2026-12-18 on the last page of 42):
+// the page's devices are then read one by one. The refused device, or its refused field, is left out and named,
+// and Devices are marked incomplete.
+func TestADevicePageRefusedForOneDeviceIsReadDeviceByDevice(t *testing.T) {
+	noSleep(t)
+	for bad, wantLog := range map[string]string{"": "device dev-2: not readable", "containers": "device dev-2: refused: containers { id }"} {
+		f := lens(nil)
+		f.badDevices = map[string]string{"dev-2": bad}
+		srv := httptest.NewServer(f)
+		t.Cleanup(srv.Close)
+		c := NewClient(testCfg)
+		c.TokenURL, c.APIURL = srv.URL+"/oauth/token", srv.URL+"/graphql"
+		var said []string
+		c.OnWait = func(_ time.Duration, why string) { said = append(said, why) }
+		s, err := c.FetchAll(nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"dev-1", "dev-2"}
+		if bad == "" {
+			want = []string{"dev-1"}
+		}
+		eq(t, column(t, s.Tables["devices"], "id"), want)
+		eq(t, completeMap(s.Complete)["devices"], false)
+		if log := strings.Join(c.Log, "\n"); !strings.Contains(log, wantLog) {
+			t.Errorf("log lacks %q:\n%s", wantLog, log)
+		}
+		if all := strings.Join(said, "\n"); !strings.Contains(all, "dev-2") {
+			t.Errorf("the console does not name the device: %q", all)
+		}
+		if bad != "" {
+			row := s.Tables["devices"].([]any)[1].(Obj)
+			if _, has := row.Get("containers"); has {
+				t.Error("the refused field was kept")
+			}
+			if _, has := row.Get("site"); !has {
+				t.Error("a readable field was dropped")
+			}
+		}
+	}
+}
+
+// A deviceSearch token only works with the page size it came from: with another it answers an empty last page,
+// without an error (seen live 2026-12-18). When a page costs too much and is halved, the devices start over.
+func TestHalvingThePageSizeStartsTheDevicesOver(t *testing.T) {
+	noSleep(t)
+	c, _ := fakeServer(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+		var b struct{ Variables m }
+		json.Unmarshal([]byte(body), &b)
+		tok, size := b.Variables["tok"], regexp.MustCompile(`pageSize: (\d+)`).FindStringSubmatch(body)[1]
+		page := func(p m) { json.NewEncoder(w).Encode(m{"data": m{"deviceSearch": p}}) }
+		switch {
+		case size == "100" && tok == nil:
+			page(devPage([]string{"d1"}, "T100", true, 2, nil))
+		case size == "100":
+			w.WriteHeader(400)
+			io.WriteString(w, costRefusal)
+		case size == "50" && tok == nil:
+			page(devPage([]string{"d1"}, "T50", true, 2, nil))
+		case size == "50" && tok == "T50":
+			page(devPage([]string{"d2"}, nil, false, 2, nil))
+		default: // a token with another page size
+			page(devPage(nil, nil, false, 0, nil))
+		}
+	})
+	devs, total, err := c.devicePages("tok", func(string, int, any) {}, "EU-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, column(t, devs, "id"), []string{"d1", "d2"})
+	eq(t, pyStr(total), "2")
+}
+
+// Several refused devices on one page, on two pages: each is found by itself, all the others are kept.
+func TestSeveralRefusedDevicesAcrossPagesAreEachFound(t *testing.T) {
+	noSleep(t)
+	f := lens(map[string][]any{"deviceSearch": {
+		devPage([]string{"a1", "a2", "a3", "a4", "a5"}, "T", true, 8, nil),
+		devPage([]string{"b1", "b2", "b3"}, nil, false, 8, nil)}})
+	f.tenant.(m)["deviceCount"] = 8
+	f.badDevices = map[string]string{"a2": "", "a4": "containers", "b3": ""}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	c := NewClient(testCfg)
+	c.TokenURL, c.APIURL = srv.URL+"/oauth/token", srv.URL+"/graphql"
+	s, err := c.FetchAll(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, column(t, s.Tables["devices"], "id"), []string{"a1", "a3", "a4", "a5", "b1", "b2"})
+	eq(t, len(c.Refused), 3)
+	for i, want := range []string{"device a2: not readable", "device a4: refused: containers { id }", "device b3: not readable"} {
+		if !strings.Contains(c.Refused[i], want) {
+			t.Errorf("%q lacks %q", c.Refused[i], want)
+		}
+	}
 }

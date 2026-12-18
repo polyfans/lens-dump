@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -123,12 +124,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 		c := newClient(cfg)
 		c.OnWait = func(wait time.Duration, why string) {
 			if wait == 0 {
-				fmt.Fprintf(stdout, "API query cost limit: %s\n", why)
+				fmt.Fprintf(stdout, "lens-dump: %s\n", why)
 				return
 			}
 			fmt.Fprintf(stdout, "API rate limit reached (%s); waiting %v, then asking again\n", why, wait)
 		}
-		if snap, err = c.FetchAll(progress, *allowMismatch); err != nil {
+		snap, err = c.FetchAll(progress, *allowMismatch)
+		if err != nil || len(c.Refused) > 0 {
+			// Every request and what came back, for whoever has to find out why: no credentials or tokens, and of
+			// the records only the ids of devices the API refused.
+			p := filepath.Join(filepath.Dir(defaultMigrationPath(exePath())), "lens-dump-error.log")
+			if werr := writeAtomic(p, []byte(strings.Join(c.Log, "\n")+"\n")); werr == nil {
+				fmt.Fprintf(stdout, "lens-dump: the requests and the API's answers are logged in %s\n"+
+					"(no credentials or tokens; of the records only the ids of refused devices): send that file along\n", p)
+			}
+		}
+		if err != nil {
 			return fail(err)
 		}
 	}

@@ -3,3 +3,4 @@ config.toml
 migration.json
 .superpowers/
 dist/
+lens-dump-error.log

@@ -337,3 +337,38 @@ func TestInsecureReachesTheClient(t *testing.T) {
 		eq(t, got.Insecure, insecure)
 	}
 }
+
+// A live fetch that fails writes its request log beside the program and says so; one that works writes none.
+func TestAFailedFetchWritesTheRequestLog(t *testing.T) {
+	recordServe(t)
+	dir := t.TempDir()
+	oldIn, oldClient, oldExe := stdin, newClient, exePath
+	t.Cleanup(func() { stdin, newClient, exePath = oldIn, oldClient, oldExe })
+	exePath = func() (string, error) { return filepath.Join(dir, "lens-dump.exe"), nil }
+	logPath := filepath.Join(dir, "lens-dump-error.log")
+	for _, broken := range []bool{false, true} {
+		f := lens(nil)
+		if broken {
+			f.nullTenant = true
+		}
+		srv := httptest.NewServer(f)
+		t.Cleanup(srv.Close)
+		newClient = func(cfg Config) *Client {
+			c := NewClient(cfg)
+			c.TokenURL, c.APIURL = srv.URL+"/oauth/token", srv.URL+"/graphql"
+			return c
+		}
+		stdin = strings.NewReader("yes\nt\nclient-id\nclient-secret\n")
+		code, out, _ := runMain("--migration", filepath.Join(dir, "m.json"))
+		b, err := os.ReadFile(logPath)
+		if !broken {
+			if code != 0 || err == nil {
+				t.Fatal("a working fetch wrote a log", code)
+			}
+			continue
+		}
+		if code != 1 || err != nil || !strings.Contains(string(b), "tenant") || !strings.Contains(out, logPath) {
+			t.Fatalf("%d %v %q", code, err, out)
+		}
+	}
+}

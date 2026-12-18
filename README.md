@@ -40,7 +40,12 @@ The token and GraphQL endpoints are built in. The region is read from the tenant
 
 ## Run
 
-Double-click `lens-dump-windows-amd64.exe` (or run the binary from a terminal). A console window shows the disclaimer and asks whether you agree, then asks for the credentials, shows the fetch progress, and the page opens in your browser. Close the console window (or press Ctrl+C) to stop it. If it fails, the console shows why and waits for Enter before closing.
+Double-click `lens-dump-windows-amd64.exe` (or run the binary from a terminal). A console window shows the disclaimer and asks whether you agree, then asks for the credentials, shows the fetch progress, and the page opens in your browser. Close the console window (or press Ctrl+C) to stop it. If it fails, the console shows why and waits for Enter before closing. A live fetch that fails, or that had to leave
+a device out (see *Proxy*, *Devices the API refuses*), also writes `lens-dump-error.log` beside the program: one line per
+API request with its time, step and page size, the HTTP status, how long it took, the API's cost headers (or `missing`),
+and the API's error messages, codes and field paths. After an `Authorization failed` it also asks the API what is left
+of the cost balance (`calculateQueryCost`) and logs the answer. The log holds no credentials, tokens or tenant ID, and
+of the records only the ids of devices the API refused, so it can be sent to whoever helps find the cause.
 
 **Disclaimer:** every start shows the disclaimer above, in German and English, and goes on only after `yes` (or `y`, `ja`, `j`), also when it opens a snapshot file. With `no` (or `n`, `nein`), or no input at all, it stops before it opens, fetches or serves anything. The answer is not remembered. `--help` and `--version` do not ask.
 
@@ -150,8 +155,17 @@ what is left. lens-dump uses that: before a query that the rest of the minute's 
 reset. If a query is refused anyway for the balance (HTTP 429, or an error that speaks of a rate limit, query cost or
 throttling), it waits for the reset and sends it again, at most 5 times. If one query alone costs more than 10,000
 points (`GraphQL query cost of … exceeds maximum cost limit of 10000 points`), waiting does not help: lens-dump halves
-that query's page size and asks again, until it fits. The console says each time (`API rate limit reached (…); waiting
+that query's page size and asks again, until it fits; the devices then start over, as a page token only works with the
+page size it came from. Checked live 2026-12-18: a page of 100 devices costs 2,301 points (43 pages a minute), and a
+spent balance is answered with HTTP 429, `Query cost allowance has been exceeded …`. The console says each time (`API rate limit reached (…); waiting
 13s, then asking again`). A large tenant takes a few minutes longer, but no longer fails for this.
+
+**Devices the API refuses.** `Authorization failed` is not the cost limit: it is what the API answers for a record
+the API client may not read (checked live 2026-12-18: `device(id:)` answers it for an unknown device). One such device
+refuses its whole page of 100. lens-dump then tries a new access token once, and if the page is still refused, reads
+that page's devices one by one. A device that stays refused is tried part by part (site, room, tags, containers, model,
+device groups): what is refused is left out, or the whole device if even its id is. The console and
+`lens-dump-error.log` name each such device by id and say what was refused, and Devices are marked incomplete (`?`).
 
 ## First run
 
